@@ -2,19 +2,33 @@
 
 use beacon_core::{ClipId, Frame, FrameRate, TrackId};
 use beacon_project::Project;
-use beacon_timeline::{Track, TrackKind};
+use beacon_timeline::{Marker, MarkerColor, Track, TrackKind};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2,
 };
 
 use crate::theme::{
     ACCENT, AUDIO_CLIP, GRID, LABEL_BG, RULER_BG, SUBTITLE_CLIP, TEXT, TEXT_DIM, TIMELINE_BG,
-    TRACK_ROW_A, TRACK_ROW_B, VIDEO_CLIP,
+    TRACK_ROW_A, TRACK_ROW_B, VIDEO_CLIP, marker_color,
 };
 
 const LABEL_WIDTH: f32 = 168.0;
 const RULER_HEIGHT: f32 = 28.0;
 const TRACK_HEIGHT: f32 = 58.0;
+const SNAP_DISTANCE_PX: f32 = 8.0;
+
+/// An in-progress clip drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ClipDrag {
+    /// Track containing the dragged clip.
+    pub track_id: TrackId,
+    /// Dragged clip.
+    pub clip_id: ClipId,
+    /// Clip start when the drag began.
+    pub origin_start: Frame,
+    /// Pointer frame when the drag began.
+    pub pointer_origin_frame: Frame,
+}
 
 /// A user interaction produced by the timeline view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +43,17 @@ pub(crate) enum TimelineAction {
         clip_id: ClipId,
         /// Frame under the pointer.
         frame: Frame,
+    },
+    /// Start dragging a clip.
+    BeginClipDrag(ClipDrag),
+    /// Finish dragging a clip at a new start frame.
+    MoveClip {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Dragged clip.
+        clip_id: ClipId,
+        /// New timeline start.
+        new_start: Frame,
     },
 }
 
@@ -48,6 +73,8 @@ pub(crate) fn show(
     playhead: Frame,
     selected: Option<(TrackId, ClipId)>,
     pixels_per_second: f32,
+    drag: Option<ClipDrag>,
+    snap_enabled: bool,
 ) -> Option<TimelineAction> {
     let frame_rate = project.settings().frame_rate();
     let tracks = project.timeline().tracks();
@@ -80,6 +107,19 @@ pub(crate) fn show(
             for (index, track) in tracks.iter().enumerate() {
                 paint_track(&painter, geometry, index, track);
             }
+            paint_markers(&painter, geometry, project.timeline().markers());
+            if let Some(drag) = drag
+                && let Some(pointer) = response
+                    .hover_pos()
+                    .or_else(|| response.interact_pointer_pos())
+            {
+                let (new_start, guide) =
+                    dragged_start(project, playhead, drag, pointer.x, geometry, snap_enabled);
+                paint_ghost(&painter, geometry, project, drag, new_start);
+                if let Some(guide) = guide {
+                    paint_snap_guide(&painter, geometry, guide);
+                }
+            }
             paint_playhead(&painter, geometry, playhead);
 
             if tracks.is_empty() {
@@ -95,22 +135,249 @@ pub(crate) fn show(
                 );
             }
 
-            if let Some(pointer) = response.interact_pointer_pos() {
+            if let Some(pointer) = response
+                .interact_pointer_pos()
+                .or_else(|| response.hover_pos())
+            {
                 let frame = frame_at(pointer.x, geometry);
-                if response.clicked() {
-                    action = clip_at(tracks, pointer, geometry)
-                        .map(|(track_id, clip_id)| TimelineAction::Select {
+                if response.drag_started() {
+                    if let Some((track_id, clip_id)) = clip_at(tracks, pointer, geometry) {
+                        action = Some(TimelineAction::BeginClipDrag(ClipDrag {
                             track_id,
                             clip_id,
-                            frame,
-                        })
-                        .or(Some(TimelineAction::Scrub(frame)));
+                            origin_start: project
+                                .timeline()
+                                .clip(track_id, clip_id)
+                                .map_or(Frame::ZERO, |clip| clip.range().start()),
+                            pointer_origin_frame: frame,
+                        }));
+                    }
+                } else if response.drag_stopped() {
+                    if let Some(drag) = drag {
+                        let (new_start, _) = dragged_start(
+                            project,
+                            playhead,
+                            drag,
+                            pointer.x,
+                            geometry,
+                            snap_enabled,
+                        );
+                        action = Some(TimelineAction::MoveClip {
+                            track_id: drag.track_id,
+                            clip_id: drag.clip_id,
+                            new_start,
+                        });
+                    }
                 } else if response.dragged() {
-                    action = Some(TimelineAction::Scrub(frame));
+                    if drag.is_none() {
+                        action = Some(TimelineAction::Scrub(frame));
+                    }
+                } else if response.clicked() {
+                    if let Some(marker) = marker_at(pointer, project.timeline().markers(), geometry)
+                    {
+                        action = Some(TimelineAction::Scrub(marker.frame()));
+                    } else {
+                        action = clip_at(tracks, pointer, geometry)
+                            .map(|(track_id, clip_id)| TimelineAction::Select {
+                                track_id,
+                                clip_id,
+                                frame,
+                            })
+                            .or(Some(TimelineAction::Scrub(frame)));
+                    }
                 }
             }
         });
     action
+}
+
+fn paint_markers(painter: &egui::Painter, geometry: TimelineGeometry, markers: &[Marker]) {
+    let rect = geometry.rect;
+    for marker in markers {
+        let x = marker_x(marker, geometry);
+        if x < geometry.timeline_left - 1.0 || x > rect.right() + 1.0 {
+            continue;
+        }
+        let color = marker_color(marker.color());
+        painter.line_segment(
+            [pos2(x, rect.top() + 8.0), pos2(x, rect.bottom())],
+            Stroke::new(1.0, color.gamma_multiply(0.65)),
+        );
+        painter.circle_filled(pos2(x, rect.top() + 8.0), 4.5, color);
+        painter.text(
+            pos2(x + 5.0, rect.top() + 14.0),
+            Align2::LEFT_TOP,
+            marker.name(),
+            FontId::proportional(9.0),
+            color,
+        );
+    }
+}
+
+fn marker_at(
+    pointer: egui::Pos2,
+    markers: &[Marker],
+    geometry: TimelineGeometry,
+) -> Option<&Marker> {
+    if pointer.y > geometry.rect.top() + RULER_HEIGHT {
+        return None;
+    }
+    markers
+        .iter()
+        .find(|marker| (marker_x(marker, geometry) - pointer.x).abs() <= 5.0)
+}
+
+fn marker_x(marker: &Marker, geometry: TimelineGeometry) -> f32 {
+    geometry.timeline_left
+        + marker.frame().as_seconds(geometry.frame_rate) as f32 * geometry.pixels_per_second
+}
+
+fn paint_ghost(
+    painter: &egui::Painter,
+    geometry: TimelineGeometry,
+    project: &Project,
+    drag: ClipDrag,
+    new_start: Frame,
+) {
+    let Some((track, clip)) = project.timeline().find_clip(drag.clip_id) else {
+        return;
+    };
+    if track.id() != drag.track_id {
+        return;
+    }
+    let Some(index) = project
+        .timeline()
+        .tracks()
+        .iter()
+        .position(|track| track.id() == drag.track_id)
+    else {
+        return;
+    };
+    let row_top = geometry.rect.top() + RULER_HEIGHT + index as f32 * TRACK_HEIGHT;
+    let start = new_start.as_seconds(geometry.frame_rate) as f32 * geometry.pixels_per_second;
+    let duration =
+        clip.range().duration().as_seconds(geometry.frame_rate) as f32 * geometry.pixels_per_second;
+    let clip_rect = Rect::from_min_size(
+        pos2(geometry.timeline_left + start, row_top + 8.0),
+        vec2(duration.max(2.0), TRACK_HEIGHT - 16.0),
+    );
+    painter.rect_filled(
+        clip_rect,
+        CornerRadius::same(4),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+    );
+    painter.rect_stroke(
+        clip_rect,
+        CornerRadius::same(4),
+        Stroke::new(1.5, Color32::WHITE),
+        StrokeKind::Inside,
+    );
+    painter.with_clip_rect(clip_rect.shrink(4.0)).text(
+        pos2(clip_rect.left() + 5.0, clip_rect.top() + 4.0),
+        Align2::LEFT_TOP,
+        clip.name(),
+        FontId::proportional(11.0),
+        Color32::WHITE,
+    );
+}
+
+fn paint_snap_guide(painter: &egui::Painter, geometry: TimelineGeometry, frame: Frame) {
+    let x = geometry.timeline_left
+        + frame.as_seconds(geometry.frame_rate) as f32 * geometry.pixels_per_second;
+    if x < geometry.timeline_left - 1.0 || x > geometry.rect.right() + 1.0 {
+        return;
+    }
+    let color = marker_color(MarkerColor::Yellow);
+    painter.line_segment(
+        [
+            pos2(x, geometry.rect.top() + RULER_HEIGHT),
+            pos2(x, geometry.rect.bottom()),
+        ],
+        Stroke::new(1.0, color),
+    );
+    painter.circle_filled(pos2(x, geometry.rect.top() + RULER_HEIGHT), 3.0, color);
+}
+
+fn dragged_start(
+    project: &Project,
+    playhead: Frame,
+    drag: ClipDrag,
+    pointer_x: f32,
+    geometry: TimelineGeometry,
+    snap_enabled: bool,
+) -> (Frame, Option<Frame>) {
+    let Some(clip) = project.timeline().clip(drag.track_id, drag.clip_id) else {
+        return (drag.origin_start, None);
+    };
+    let pointer_frame = frame_at(pointer_x, geometry);
+    let delta = i128::from(pointer_frame.get()) - i128::from(drag.pointer_origin_frame.get());
+    let candidate = i128::from(drag.origin_start.get()) + delta;
+    let candidate = Frame::new(u64::try_from(candidate.max(0)).unwrap_or(u64::MAX));
+    if !snap_enabled {
+        return (candidate, None);
+    }
+    let threshold = (SNAP_DISTANCE_PX / geometry.pixels_per_second
+        * geometry.frame_rate.fps() as f32)
+        .round()
+        .max(1.0) as u64;
+    let targets = snap_targets(project, playhead, drag.clip_id);
+    snap_start(candidate, clip.range().duration(), &targets, threshold)
+}
+
+fn snap_targets(project: &Project, playhead: Frame, exclude: ClipId) -> Vec<Frame> {
+    let mut targets = vec![Frame::ZERO, playhead];
+    targets.extend(project.timeline().markers().iter().map(Marker::frame));
+    for track in project.timeline().tracks() {
+        for clip in track.clips() {
+            if clip.id() != exclude {
+                targets.push(clip.range().start());
+                targets.push(clip.range().end());
+            }
+        }
+    }
+    targets
+}
+
+fn snap_start(
+    candidate: Frame,
+    duration: Frame,
+    targets: &[Frame],
+    threshold: u64,
+) -> (Frame, Option<Frame>) {
+    let mut best: Option<(u64, Frame, Frame)> = None;
+    for target in targets {
+        let start_distance = candidate.get().abs_diff(target.get());
+        consider_snap(&mut best, start_distance, *target, *target, threshold);
+        if target.get() >= duration.get() {
+            let end_distance = candidate
+                .saturating_add(duration)
+                .get()
+                .abs_diff(target.get());
+            consider_snap(
+                &mut best,
+                end_distance,
+                target.saturating_sub(duration),
+                *target,
+                threshold,
+            );
+        }
+    }
+    match best {
+        Some((_, start, guide)) => (start, Some(guide)),
+        None => (candidate, None),
+    }
+}
+
+fn consider_snap(
+    best: &mut Option<(u64, Frame, Frame)>,
+    distance: u64,
+    start: Frame,
+    guide: Frame,
+    threshold: u64,
+) {
+    if distance <= threshold && best.is_none_or(|(best_distance, _, _)| distance < best_distance) {
+        *best = Some((distance, start, guide));
+    }
 }
 
 fn paint_ruler(painter: &egui::Painter, geometry: TimelineGeometry, duration_seconds: f64) {
@@ -284,4 +551,30 @@ fn clip_at(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_start_snaps_to_a_nearby_target() {
+        let (start, guide) = snap_start(Frame::new(98), Frame::new(10), &[Frame::new(100)], 3);
+        assert_eq!(start, Frame::new(100));
+        assert_eq!(guide, Some(Frame::new(100)));
+    }
+
+    #[test]
+    fn clip_end_snaps_to_a_nearby_target() {
+        let (start, guide) = snap_start(Frame::new(91), Frame::new(10), &[Frame::new(100)], 3);
+        assert_eq!(start, Frame::new(90));
+        assert_eq!(guide, Some(Frame::new(100)));
+    }
+
+    #[test]
+    fn distant_targets_do_not_snap() {
+        let (start, guide) = snap_start(Frame::new(80), Frame::new(10), &[Frame::new(100)], 3);
+        assert_eq!(start, Frame::new(80));
+        assert_eq!(guide, None);
+    }
 }

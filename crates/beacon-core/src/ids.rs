@@ -66,6 +66,11 @@ define_id! {
     EffectId
 }
 
+define_id! {
+    /// Stable identifier for a timeline marker.
+    MarkerId
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

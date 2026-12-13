@@ -62,8 +62,8 @@ Read-only resources expose project state without a tool call:
 
 | URI | Contents |
 | --- | --- |
-| `beacon://project` | Settings, duration, tracks, clips, effects, and media |
-| `beacon://timeline` | Timeline duration, tracks, clips, and effects |
+| `beacon://project` | Settings, duration, tracks, clips, effects, markers, and media |
+| `beacon://timeline` | Timeline duration, tracks, clips, effects, and markers |
 | `beacon://media` | Imported media assets and metadata |
 | `beacon://commands` | Structured command names accepted by `beacon_execute_command` |
 

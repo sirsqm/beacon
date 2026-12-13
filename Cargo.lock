@@ -410,6 +410,7 @@ dependencies = [
  "beacon-media",
  "beacon-project",
  "beacon-render",
+ "beacon-timeline",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

@@ -350,7 +350,7 @@ mod tests {
     use super::*;
     use beacon_core::{AssetId, Frame, TimeRange};
     use beacon_media::MediaKind;
-    use beacon_timeline::Clip;
+    use beacon_timeline::{Clip, Marker, MarkerColor};
 
     fn project() -> Project {
         Project::new("Test Project", ProjectSettings::default()).expect("project")
@@ -385,9 +385,30 @@ mod tests {
         )
         .expect("clip");
         project.timeline_mut().add_clip(track, clip).expect("clip");
+        project
+            .timeline_mut()
+            .add_marker(Marker::new(Frame::new(45), "Intro", MarkerColor::Green).expect("marker"))
+            .expect("marker");
         let json = project.to_json().expect("serialize");
         let decoded = Project::from_json(&json).expect("deserialize");
         assert_eq!(project, decoded);
+    }
+
+    #[test]
+    fn documents_without_markers_load_with_an_empty_marker_list() {
+        let json = r#"{
+            "schema_version": 1,
+            "name": "legacy",
+            "settings": {
+                "frame_rate": {"numerator": 30, "denominator": 1},
+                "resolution": {"width": 1920, "height": 1080},
+                "sample_rate": 48000
+            },
+            "timeline": {"tracks": []},
+            "media": {"assets": []}
+        }"#;
+        let project = Project::from_json(json).expect("legacy project");
+        assert!(project.timeline().markers().is_empty());
     }
 
     #[test]

@@ -31,7 +31,8 @@ GPU compositing, and export encoding are not implemented yet.
 
 - A Cargo workspace with explicit crate boundaries and a dependency-safe graph.
 - Frame-accurate time, typed identifiers, and validated timeline edits,
-  including split, trim, move, duplicate, ripple delete, and source slip.
+  including split, trim, move, duplicate, ripple delete, source slip, markers,
+  and clip-edge snapping.
 - Project documents with versioned JSON serialization, round-trip tests, and
   media paths that stay portable when media lives under the project directory.
 - A structured command layer with validation, structured results, and undo/redo.
@@ -43,8 +44,9 @@ GPU compositing, and export encoding are not implemented yet.
 - A native desktop shell built with `eframe`/`egui` and `wgpu`:
   media bin with thumbnails and waveforms, preview of decoded frames at the
   playhead, inspector, effect controls, and an interactive timeline with
-  scrubbing, selection, splitting, trimming, duplication, ripple deletion,
-  source slipping, and track controls.
+  scrubbing, selection, dragging, splitting, trimming, duplication, ripple
+  deletion, source slipping, markers, snapping, and track controls.
+- Keyboard shortcuts for playback, navigation, editing, and markers.
 - Formatting, linting, documentation, test, and cross-platform CI configuration.
 
 ## Not implemented yet
@@ -123,6 +125,27 @@ present, a waveform. Add an asset to the timeline, select clips to inspect them,
 and move the playhead. The preview decodes a frame from the top video layer at
 the paused playhead and caches it. Press Play to scrub the preview plan; playback
 reuses cached frames or the asset thumbnail until real-time compositing lands.
+
+Drag a clip to move it. With **Snap** enabled, clip edges snap to the playhead,
+markers, and other clip edges. Press **M** to add a marker at the playhead and
+click a marker in the ruler to jump to it.
+
+### Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Space` | Play or pause |
+| `←` / `→` | Step one frame |
+| `Shift+←` / `Shift+→` | Step one second |
+| `Home` | Jump to the start |
+| `,` / `.` | Previous / next marker |
+| `M` | Add a marker at the playhead |
+| `S` | Split the selected clip at the playhead |
+| `Ctrl+D` | Duplicate the selected clip |
+| `Delete` / `Backspace` | Remove the selected clip |
+| `Ctrl+Z` | Undo |
+| `Ctrl+Shift+Z` / `Ctrl+Y` | Redo |
+| `Esc` | Cancel an in-progress clip drag |
 
 ### MCP server
 

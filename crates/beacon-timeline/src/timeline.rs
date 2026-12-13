@@ -2,18 +2,21 @@
 
 use std::collections::HashSet;
 
-use beacon_core::{ClipId, EffectId, Frame, TimeRange, TrackId};
+use beacon_core::{ClipId, EffectId, Frame, MarkerId, TimeRange, TrackId};
 use beacon_effects::{EffectInstance, ParameterValue};
 use serde::{Deserialize, Serialize};
 
 use crate::clip::Clip;
 use crate::error::TimelineError;
+use crate::marker::{Marker, MarkerColor};
 use crate::track::{Track, TrackKind};
 
-/// An ordered collection of tracks.
+/// An ordered collection of tracks and timeline markers.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Timeline {
     tracks: Vec<Track>,
+    #[serde(default)]
+    markers: Vec<Marker>,
 }
 
 impl Timeline {
@@ -89,6 +92,75 @@ impl Timeline {
     /// Locks or unlocks a track.
     pub fn set_track_locked(&mut self, id: TrackId, locked: bool) -> Result<(), TimelineError> {
         self.track_mut(id)?.set_locked(locked);
+        Ok(())
+    }
+
+    /// Returns timeline markers in frame order.
+    #[must_use]
+    pub fn markers(&self) -> &[Marker] {
+        &self.markers
+    }
+
+    /// Returns a marker by identifier.
+    #[must_use]
+    pub fn marker(&self, id: MarkerId) -> Option<&Marker> {
+        self.markers.iter().find(|marker| marker.id() == id)
+    }
+
+    /// Adds a marker.
+    pub fn add_marker(&mut self, marker: Marker) -> Result<MarkerId, TimelineError> {
+        if self.marker(marker.id()).is_some() {
+            return Err(TimelineError::DuplicateMarkerId(marker.id()));
+        }
+        if self
+            .markers
+            .iter()
+            .any(|existing| existing.frame() == marker.frame())
+        {
+            return Err(TimelineError::DuplicateMarkerFrame(marker.frame()));
+        }
+        let id = marker.id();
+        self.markers.push(marker);
+        self.sort_markers();
+        Ok(id)
+    }
+
+    /// Removes a marker.
+    pub fn remove_marker(&mut self, id: MarkerId) -> Result<Marker, TimelineError> {
+        let index = self.marker_index(id)?;
+        Ok(self.markers.remove(index))
+    }
+
+    /// Moves a marker to another frame.
+    pub fn move_marker(&mut self, id: MarkerId, frame: Frame) -> Result<(), TimelineError> {
+        if self
+            .markers
+            .iter()
+            .any(|marker| marker.id() != id && marker.frame() == frame)
+        {
+            return Err(TimelineError::DuplicateMarkerFrame(frame));
+        }
+        self.marker_mut(id)?.set_frame(frame);
+        self.sort_markers();
+        Ok(())
+    }
+
+    /// Renames a marker.
+    pub fn rename_marker(
+        &mut self,
+        id: MarkerId,
+        name: impl Into<String>,
+    ) -> Result<(), TimelineError> {
+        self.marker_mut(id)?.set_name(name)
+    }
+
+    /// Sets a marker colour.
+    pub fn set_marker_color(
+        &mut self,
+        id: MarkerId,
+        color: MarkerColor,
+    ) -> Result<(), TimelineError> {
+        self.marker_mut(id)?.set_color(color);
         Ok(())
     }
 
@@ -486,6 +558,29 @@ impl Timeline {
                 }
             }
         }
+        let mut marker_ids = HashSet::new();
+        let mut marker_frames = HashSet::new();
+        let mut previous_marker_frame: Option<Frame> = None;
+        for marker in &self.markers {
+            if let Some(previous) = previous_marker_frame
+                && marker.frame() < previous
+            {
+                return Err(TimelineError::UnsortedMarkers {
+                    previous,
+                    current: marker.frame(),
+                });
+            }
+            if !marker_ids.insert(marker.id()) {
+                return Err(TimelineError::DuplicateMarkerId(marker.id()));
+            }
+            if marker.name().trim().is_empty() {
+                return Err(TimelineError::EmptyMarkerName);
+            }
+            if !marker_frames.insert(marker.frame()) {
+                return Err(TimelineError::DuplicateMarkerFrame(marker.frame()));
+            }
+            previous_marker_frame = Some(marker.frame());
+        }
         Ok(())
     }
 
@@ -501,6 +596,24 @@ impl Timeline {
             .iter_mut()
             .find(|track| track.id() == id)
             .ok_or(TimelineError::TrackNotFound(id))
+    }
+
+    fn marker_index(&self, id: MarkerId) -> Result<usize, TimelineError> {
+        self.markers
+            .iter()
+            .position(|marker| marker.id() == id)
+            .ok_or(TimelineError::MarkerNotFound(id))
+    }
+
+    fn marker_mut(&mut self, id: MarkerId) -> Result<&mut Marker, TimelineError> {
+        self.markers
+            .iter_mut()
+            .find(|marker| marker.id() == id)
+            .ok_or(TimelineError::MarkerNotFound(id))
+    }
+
+    fn sort_markers(&mut self) {
+        self.markers.sort_by_key(Marker::frame);
     }
 }
 
@@ -683,6 +796,65 @@ mod tests {
         let clip = timeline.clip(track, clip_id).expect("clip");
         assert_eq!(clip.source_start(), Frame::new(80));
         assert_eq!(clip.range(), before);
+    }
+
+    #[test]
+    fn markers_are_sorted_and_unique_per_frame() {
+        let mut timeline = Timeline::new();
+        let late = Marker::new(Frame::new(100), "Late", MarkerColor::Blue).expect("marker");
+        let late_id = late.id();
+        timeline.add_marker(late).expect("add late marker");
+        let early = Marker::new(Frame::new(50), "Early", MarkerColor::Green).expect("marker");
+        let early_id = early.id();
+        timeline.add_marker(early).expect("add early marker");
+        assert_eq!(
+            timeline
+                .markers()
+                .iter()
+                .map(|marker| marker.frame().get())
+                .collect::<Vec<_>>(),
+            vec![50, 100]
+        );
+        assert!(matches!(
+            timeline.add_marker(
+                Marker::new(Frame::new(50), "Duplicate", MarkerColor::Red).expect("marker")
+            ),
+            Err(TimelineError::DuplicateMarkerFrame(frame)) if frame == Frame::new(50)
+        ));
+
+        timeline
+            .move_marker(late_id, Frame::new(25))
+            .expect("move marker");
+        assert_eq!(timeline.markers()[0].id(), late_id);
+        timeline
+            .rename_marker(early_id, "Renamed")
+            .expect("rename marker");
+        timeline
+            .set_marker_color(early_id, MarkerColor::Purple)
+            .expect("recolor marker");
+        assert_eq!(timeline.marker(early_id).expect("marker").name(), "Renamed");
+        assert_eq!(
+            timeline.marker(early_id).expect("marker").color(),
+            MarkerColor::Purple
+        );
+        timeline.remove_marker(early_id).expect("remove marker");
+        assert!(timeline.marker(early_id).is_none());
+    }
+
+    #[test]
+    fn validate_rejects_unsorted_markers_from_deserialized_data() {
+        let mut timeline = Timeline::new();
+        timeline
+            .markers
+            .push(Marker::new(Frame::new(100), "Late", MarkerColor::Blue).expect("marker"));
+        timeline
+            .markers
+            .push(Marker::new(Frame::new(50), "Early", MarkerColor::Green).expect("marker"));
+        assert!(matches!(
+            timeline.validate(),
+            Err(TimelineError::UnsortedMarkers { previous, current })
+                if previous == Frame::new(100) && current == Frame::new(50)
+        ));
     }
 
     #[test]

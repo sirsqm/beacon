@@ -22,3 +22,4 @@ workspace = true
 [dev-dependencies]
 beacon-media.workspace = true
 beacon-render.workspace = true
+beacon-timeline.workspace = true

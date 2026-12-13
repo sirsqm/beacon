@@ -1,10 +1,10 @@
 //! The structured editing command set.
 
-use beacon_core::{AssetId, ClipId, EffectId, Frame, TimeRange, TrackId};
+use beacon_core::{AssetId, ClipId, EffectId, Frame, MarkerId, TimeRange, TrackId};
 use beacon_effects::{EffectError, EffectInstance, EffectRegistry, ParameterValue};
 use beacon_media::{MediaAsset, MediaKind};
 use beacon_project::{Project, ProjectSettings};
-use beacon_timeline::{Clip, TimelineError, TrackKind};
+use beacon_timeline::{Clip, Marker, MarkerColor, TimelineError, TrackKind};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CommandError;
@@ -60,6 +60,41 @@ pub enum Command {
         track_id: TrackId,
         /// New lock state.
         locked: bool,
+    },
+    /// Adds a timeline marker.
+    AddMarker {
+        /// Marker frame.
+        frame: Frame,
+        /// Marker name.
+        name: String,
+        /// Marker colour.
+        color: MarkerColor,
+    },
+    /// Removes a timeline marker.
+    RemoveMarker {
+        /// Marker to remove.
+        marker_id: MarkerId,
+    },
+    /// Moves a timeline marker to another frame.
+    MoveMarker {
+        /// Marker to move.
+        marker_id: MarkerId,
+        /// New frame.
+        frame: Frame,
+    },
+    /// Renames a timeline marker.
+    RenameMarker {
+        /// Marker to rename.
+        marker_id: MarkerId,
+        /// New name.
+        name: String,
+    },
+    /// Changes a timeline marker colour.
+    SetMarkerColor {
+        /// Marker to update.
+        marker_id: MarkerId,
+        /// New colour.
+        color: MarkerColor,
     },
     /// Adds a clip to a track.
     AddClip {
@@ -262,6 +297,11 @@ pub const COMMAND_NAMES: &[&str] = &[
     "rename_track",
     "set_track_muted",
     "set_track_locked",
+    "add_marker",
+    "remove_marker",
+    "move_marker",
+    "rename_marker",
+    "set_marker_color",
     "add_clip",
     "remove_clip",
     "ripple_delete_clip",
@@ -293,6 +333,11 @@ impl Command {
             Self::RenameTrack { .. } => "rename_track",
             Self::SetTrackMuted { .. } => "set_track_muted",
             Self::SetTrackLocked { .. } => "set_track_locked",
+            Self::AddMarker { .. } => "add_marker",
+            Self::RemoveMarker { .. } => "remove_marker",
+            Self::MoveMarker { .. } => "move_marker",
+            Self::RenameMarker { .. } => "rename_marker",
+            Self::SetMarkerColor { .. } => "set_marker_color",
             Self::AddClip { .. } => "add_clip",
             Self::RemoveClip { .. } => "remove_clip",
             Self::RippleDeleteClip { .. } => "ripple_delete_clip",
@@ -324,6 +369,11 @@ impl Command {
             Self::RenameTrack { .. } => "Rename a track.",
             Self::SetTrackMuted { .. } => "Mute or unmute a track.",
             Self::SetTrackLocked { .. } => "Lock or unlock a track against edits.",
+            Self::AddMarker { .. } => "Add a named marker to the timeline.",
+            Self::RemoveMarker { .. } => "Remove a timeline marker.",
+            Self::MoveMarker { .. } => "Move a timeline marker to another frame.",
+            Self::RenameMarker { .. } => "Rename a timeline marker.",
+            Self::SetMarkerColor { .. } => "Change a timeline marker colour.",
             Self::AddClip { .. } => "Add a media clip to a track.",
             Self::RemoveClip { .. } => "Remove a clip from a track.",
             Self::RippleDeleteClip { .. } => {
@@ -392,6 +442,43 @@ impl Command {
                     .set_track_locked(*track_id, *locked)?;
                 let state = if *locked { "locked" } else { "unlocked" };
                 Ok(CommandResult::new(format!("Track {state}")))
+            },
+            Self::AddMarker { frame, name, color } => {
+                let marker = Marker::new(*frame, name.clone(), *color)?;
+                let marker_id = project.timeline_mut().add_marker(marker)?;
+                Ok(
+                    CommandResult::new(format!("Added marker {name:?} at frame {}", frame.get()))
+                        .created(EntityRef::Marker(marker_id)),
+                )
+            },
+            Self::RemoveMarker { marker_id } => {
+                let marker = project.timeline_mut().remove_marker(*marker_id)?;
+                Ok(
+                    CommandResult::new(format!("Removed marker {:?}", marker.name()))
+                        .removed(EntityRef::Marker(*marker_id)),
+                )
+            },
+            Self::MoveMarker { marker_id, frame } => {
+                project.timeline_mut().move_marker(*marker_id, *frame)?;
+                Ok(CommandResult::new(format!(
+                    "Moved marker to frame {}",
+                    frame.get()
+                )))
+            },
+            Self::RenameMarker { marker_id, name } => {
+                project
+                    .timeline_mut()
+                    .rename_marker(*marker_id, name.clone())?;
+                Ok(CommandResult::new(format!("Renamed marker to {name:?}")))
+            },
+            Self::SetMarkerColor { marker_id, color } => {
+                project
+                    .timeline_mut()
+                    .set_marker_color(*marker_id, *color)?;
+                Ok(CommandResult::new(format!(
+                    "Set marker colour to {}",
+                    color.label()
+                )))
             },
             Self::AddClip {
                 track_id,
@@ -720,6 +807,20 @@ mod tests {
         };
         let json = serde_json::to_string(&command).expect("serialize");
         assert!(json.contains("\"command\":\"rename_project\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(command, decoded);
+    }
+
+    #[test]
+    fn marker_commands_round_trip_through_json() {
+        let command = Command::AddMarker {
+            frame: Frame::new(45),
+            name: "Intro".to_owned(),
+            color: MarkerColor::Green,
+        };
+        let json = serde_json::to_string(&command).expect("serialize");
+        assert!(json.contains("\"command\":\"add_marker\""));
+        assert!(json.contains("\"color\":\"green\""));
         let decoded: Command = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(command, decoded);
     }

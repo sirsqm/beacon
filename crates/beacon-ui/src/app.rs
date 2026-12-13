@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use beacon_command::{Command, Editor};
-use beacon_core::{AssetId, ClipId, Frame, TimeRange, TrackId};
+use beacon_core::{AssetId, ClipId, Frame, MarkerId, TimeRange, TrackId};
 use beacon_effects::{EffectInstance, EffectRegistry, ParameterKind, ParameterValue};
 use beacon_media::{
     FfmpegSidecar, MediaAsset, MediaBackend, MediaError, MediaEvent, MediaJob, MediaKind,
@@ -13,7 +13,7 @@ use beacon_media::{
 };
 use beacon_project::{Project, ProjectSettings};
 use beacon_render::{PreviewQuality, plan_frame};
-use beacon_timeline::TrackKind;
+use beacon_timeline::{MarkerColor, TrackKind};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke,
     StrokeKind, vec2,
@@ -21,7 +21,7 @@ use eframe::egui::{
 
 use crate::demo;
 use crate::theme::{self, ACCENT, GRID, TEXT, TEXT_DIM};
-use crate::timeline_view::{self, TimelineAction};
+use crate::timeline_view::{self, ClipDrag, TimelineAction};
 
 const PREVIEW_CACHE_CAPACITY: usize = 24;
 const PREVIEW_MAX_WIDTH: u32 = 960;
@@ -65,6 +65,8 @@ pub(crate) struct BeaconApp {
     playing: bool,
     play_accumulator: f64,
     selected: Option<Selection>,
+    drag: Option<ClipDrag>,
+    snap_enabled: bool,
     status: String,
     error: Option<String>,
     new_track_name: String,
@@ -110,6 +112,8 @@ impl BeaconApp {
             playing: false,
             play_accumulator: 0.0,
             selected: None,
+            drag: None,
+            snap_enabled: true,
             status: "Ready. Select a clip or press Play.".to_owned(),
             error: startup_error,
             new_track_name: "Track".to_owned(),
@@ -128,6 +132,7 @@ impl BeaconApp {
                 self.error = Some(error.to_string());
             },
         }
+        self.drag = None;
         self.validate_selection();
     }
 
@@ -142,6 +147,15 @@ impl BeaconApp {
             if !still_exists {
                 self.selected = None;
             }
+        }
+        if self.drag.is_some_and(|drag| {
+            self.editor
+                .project()
+                .timeline()
+                .find_clip(drag.clip_id)
+                .is_none_or(|(track, _)| track.id() != drag.track_id)
+        }) {
+            self.drag = None;
         }
     }
 
@@ -185,6 +199,46 @@ impl BeaconApp {
         });
     }
 
+    fn add_marker_at_playhead(&mut self) {
+        let number = self.editor.project().timeline().markers().len() + 1;
+        self.apply(Command::AddMarker {
+            frame: self.playhead,
+            name: format!("Marker {number}"),
+            color: MarkerColor::Blue,
+        });
+    }
+
+    fn remove_marker(&mut self, marker_id: MarkerId) {
+        self.apply(Command::RemoveMarker { marker_id });
+    }
+
+    fn jump_to_previous_marker(&mut self) {
+        if let Some(marker) = self
+            .editor
+            .project()
+            .timeline()
+            .markers()
+            .iter()
+            .rev()
+            .find(|marker| marker.frame() < self.playhead)
+        {
+            self.playhead = marker.frame();
+        }
+    }
+
+    fn jump_to_next_marker(&mut self) {
+        if let Some(marker) = self
+            .editor
+            .project()
+            .timeline()
+            .markers()
+            .iter()
+            .find(|marker| marker.frame() > self.playhead)
+        {
+            self.playhead = marker.frame();
+        }
+    }
+
     fn timecode(&self, frame: Frame) -> String {
         self.editor
             .project()
@@ -199,6 +253,7 @@ impl BeaconApp {
         self.playing = false;
         self.play_accumulator = 0.0;
         self.selected = None;
+        self.drag = None;
     }
 
     fn new_project(&mut self) {
@@ -563,6 +618,115 @@ impl BeaconApp {
         ctx.request_repaint();
     }
 
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.drag = None;
+        }
+        if ctx.egui_wants_keyboard_input() || self.drag.is_some() {
+            return;
+        }
+
+        let (
+            space,
+            left,
+            right,
+            delete,
+            backspace,
+            undo,
+            redo,
+            split,
+            duplicate,
+            marker,
+            previous_marker,
+            next_marker,
+            home,
+            modifiers,
+        ) = ctx.input(|input| {
+            let command = input.modifiers.command;
+            let shift = input.modifiers.shift;
+            (
+                input.key_pressed(egui::Key::Space),
+                input.key_pressed(egui::Key::ArrowLeft),
+                input.key_pressed(egui::Key::ArrowRight),
+                input.key_pressed(egui::Key::Delete),
+                input.key_pressed(egui::Key::Backspace),
+                command && !shift && input.key_pressed(egui::Key::Z),
+                command
+                    && ((shift && input.key_pressed(egui::Key::Z))
+                        || input.key_pressed(egui::Key::Y)),
+                !command && input.key_pressed(egui::Key::S),
+                command && input.key_pressed(egui::Key::D),
+                !command && input.key_pressed(egui::Key::M),
+                !command && input.key_pressed(egui::Key::Comma),
+                !command && input.key_pressed(egui::Key::Period),
+                input.key_pressed(egui::Key::Home),
+                input.modifiers,
+            )
+        });
+
+        if undo {
+            self.editor.undo();
+            self.drag = None;
+            self.validate_selection();
+        }
+        if redo {
+            self.editor.redo();
+            self.drag = None;
+            self.validate_selection();
+        }
+        if space {
+            if !self.playing && self.playhead >= self.editor.project().timeline().duration() {
+                self.playhead = Frame::ZERO;
+            }
+            self.playing = !self.playing;
+        }
+        if home {
+            self.playhead = Frame::ZERO;
+        }
+        if left || right {
+            let step = if modifiers.shift {
+                Frame::from_seconds(1.0, self.editor.project().settings().frame_rate())
+            } else {
+                Frame::new(1)
+            };
+            if left {
+                self.playhead = self.playhead.saturating_sub(step);
+            } else {
+                self.playhead = self
+                    .playhead
+                    .saturating_add(step)
+                    .min(self.editor.project().timeline().duration());
+            }
+        }
+        if split && let Some(selection) = self.selected {
+            self.apply(Command::SplitClip {
+                track_id: selection.track_id,
+                clip_id: selection.clip_id,
+                at: self.playhead,
+            });
+        }
+        if duplicate {
+            self.duplicate_selected();
+        }
+        if (delete || backspace)
+            && let Some(selection) = self.selected
+        {
+            self.apply(Command::RemoveClip {
+                track_id: selection.track_id,
+                clip_id: selection.clip_id,
+            });
+        }
+        if marker {
+            self.add_marker_at_playhead();
+        }
+        if previous_marker {
+            self.jump_to_previous_marker();
+        }
+        if next_marker {
+            self.jump_to_next_marker();
+        }
+    }
+
     fn selected_clip_data(&self) -> Option<ClipData> {
         let selection = self.selected?;
         let (track, clip) = self
@@ -806,6 +970,30 @@ impl BeaconApp {
                         .small()
                         .color(TEXT_DIM),
                 );
+            });
+        }
+
+        ui.separator();
+        ui.heading("Markers");
+        let markers = self.editor.project().timeline().markers().to_vec();
+        if markers.is_empty() {
+            ui.label(RichText::new("No markers. Press M to add one.").color(TEXT_DIM));
+        }
+        for marker in markers {
+            ui.horizontal(|ui| {
+                ui.colored_label(theme::marker_color(marker.color()), "●");
+                if ui.small_button(marker.name()).clicked() {
+                    self.playhead = marker.frame();
+                }
+                ui.label(
+                    RichText::new(self.timecode(marker.frame()))
+                        .small()
+                        .monospace()
+                        .color(TEXT_DIM),
+                );
+                if ui.small_button("Remove").clicked() {
+                    self.remove_marker(marker.id());
+                }
             });
         }
     }
@@ -1154,6 +1342,24 @@ impl BeaconApp {
                 });
             }
             ui.separator();
+            if ui.button("Add marker").clicked() {
+                self.add_marker_at_playhead();
+            }
+            let marker_count = self.editor.project().timeline().markers().len();
+            if ui
+                .add_enabled(marker_count > 0, egui::Button::new("◀ marker"))
+                .clicked()
+            {
+                self.jump_to_previous_marker();
+            }
+            if ui
+                .add_enabled(marker_count > 0, egui::Button::new("marker ▶"))
+                .clicked()
+            {
+                self.jump_to_next_marker();
+            }
+            ui.checkbox(&mut self.snap_enabled, "Snap");
+            ui.separator();
             ui.label(RichText::new("Zoom").color(TEXT_DIM));
             ui.add(egui::Slider::new(&mut self.zoom_px_per_second, 20.0..=240.0).show_value(false));
             ui.separator();
@@ -1173,6 +1379,8 @@ impl BeaconApp {
             self.selected
                 .map(|selection| (selection.track_id, selection.clip_id)),
             self.zoom_px_per_second,
+            self.drag,
+            self.snap_enabled,
         );
         match action {
             Some(TimelineAction::Scrub(frame)) => self.playhead = frame,
@@ -1183,6 +1391,30 @@ impl BeaconApp {
             }) => {
                 self.playhead = frame;
                 self.selected = Some(Selection { track_id, clip_id });
+            },
+            Some(TimelineAction::BeginClipDrag(drag)) => {
+                self.selected = Some(Selection {
+                    track_id: drag.track_id,
+                    clip_id: drag.clip_id,
+                });
+                self.drag = Some(drag);
+            },
+            Some(TimelineAction::MoveClip {
+                track_id,
+                clip_id,
+                new_start,
+            }) => {
+                if let Some(drag) = self.drag.take()
+                    && drag.track_id == track_id
+                    && drag.clip_id == clip_id
+                    && drag.origin_start != new_start
+                {
+                    self.apply(Command::MoveClip {
+                        track_id,
+                        clip_id,
+                        new_start,
+                    });
+                }
             },
             None => {},
         }
@@ -1263,6 +1495,7 @@ impl eframe::App for BeaconApp {
             .min_size(180.0)
             .show(ui, |ui| self.timeline_panel(ui));
         egui::CentralPanel::default().show(ui, |ui| self.preview_panel(ui));
+        self.handle_shortcuts(ui.ctx());
     }
 }
 
@@ -1283,6 +1516,28 @@ mod tests {
         assert_eq!(app.editor.project().name(), "Test project");
         assert!(app.error.is_none());
         assert!(app.editor.can_undo());
+    }
+
+    #[test]
+    fn markers_can_be_added_navigated_and_removed() {
+        let mut app = test_app();
+        app.playhead = Frame::new(40);
+        app.add_marker_at_playhead();
+        let marker_id = app.editor.project().timeline().markers()[0].id();
+        assert_eq!(
+            app.editor.project().timeline().markers()[0].frame(),
+            Frame::new(40)
+        );
+
+        app.playhead = Frame::ZERO;
+        app.jump_to_next_marker();
+        assert_eq!(app.playhead, Frame::new(40));
+        app.playhead = Frame::new(100);
+        app.jump_to_previous_marker();
+        assert_eq!(app.playhead, Frame::new(40));
+
+        app.remove_marker(marker_id);
+        assert!(app.editor.project().timeline().markers().is_empty());
     }
 
     #[test]

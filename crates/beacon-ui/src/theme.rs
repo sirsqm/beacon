@@ -1,5 +1,6 @@
 //! Visual theme and shared colours.
 
+use beacon_timeline::MarkerColor;
 use eframe::egui::{self, Color32};
 
 /// Primary accent colour.
@@ -25,6 +26,19 @@ pub(crate) const VIDEO_CLIP: Color32 = Color32::from_rgb(55, 110, 190);
 pub(crate) const AUDIO_CLIP: Color32 = Color32::from_rgb(42, 150, 120);
 /// Subtitle clip colour.
 pub(crate) const SUBTITLE_CLIP: Color32 = Color32::from_rgb(150, 112, 210);
+
+/// Returns the UI colour for a timeline marker.
+pub(crate) const fn marker_color(color: MarkerColor) -> Color32 {
+    match color {
+        MarkerColor::Blue => Color32::from_rgb(86, 156, 255),
+        MarkerColor::Green => Color32::from_rgb(74, 201, 138),
+        MarkerColor::Yellow => Color32::from_rgb(230, 202, 92),
+        MarkerColor::Orange => Color32::from_rgb(235, 151, 72),
+        MarkerColor::Red => Color32::from_rgb(235, 104, 104),
+        MarkerColor::Purple => Color32::from_rgb(176, 126, 235),
+        MarkerColor::Grey => Color32::from_rgb(164, 171, 184),
+    }
+}
 
 /// Applies the Beacon dark theme.
 pub(crate) fn apply(ctx: &egui::Context) {

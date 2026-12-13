@@ -191,7 +191,8 @@ impl McpServer {
                 let project = project_snapshot(self.editor.project());
                 json!({
                     "duration": project["duration"],
-                    "tracks": project["tracks"]
+                    "tracks": project["tracks"],
+                    "markers": project["markers"]
                 })
             },
             MEDIA_RESOURCE => {

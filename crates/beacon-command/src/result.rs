@@ -1,6 +1,6 @@
 //! Structured command results.
 
-use beacon_core::{AssetId, ClipId, EffectId, TrackId};
+use beacon_core::{AssetId, ClipId, EffectId, MarkerId, TrackId};
 use serde::{Deserialize, Serialize};
 
 /// A reference to an entity affected by a command.
@@ -17,6 +17,8 @@ pub enum EntityRef {
     Asset(AssetId),
     /// An effect instance.
     Effect(EffectId),
+    /// A timeline marker.
+    Marker(MarkerId),
 }
 
 /// A machine-readable summary of a successful command.

@@ -367,6 +367,19 @@ pub fn project_snapshot(project: &Project) -> Value {
             })
         })
         .collect::<Vec<_>>();
+    let markers = project
+        .timeline()
+        .markers()
+        .iter()
+        .map(|marker| {
+            json!({
+                "id": marker.id(),
+                "frame": marker.frame(),
+                "name": marker.name(),
+                "color": marker.color()
+            })
+        })
+        .collect::<Vec<_>>();
     json!({
         "schema_version": project.schema_version(),
         "name": project.name(),
@@ -377,6 +390,7 @@ pub fn project_snapshot(project: &Project) -> Value {
         },
         "duration": project.timeline().duration(),
         "tracks": tracks,
+        "markers": markers,
         "media": media
     })
 }
@@ -442,6 +456,28 @@ mod tests {
         assert_eq!(snapshot["name"], "AI");
         assert_eq!(snapshot["tracks"].as_array().expect("tracks").len(), 2);
         assert!(serde_json::to_string(&snapshot).is_ok());
+    }
+
+    #[test]
+    fn project_snapshot_includes_markers() {
+        let (mut editor, _) = editor();
+        execute_tool(
+            &mut editor,
+            "beacon_execute_command",
+            &json!({
+                "command": {
+                    "command": "add_marker",
+                    "frame": 45,
+                    "name": "Intro",
+                    "color": "green"
+                }
+            }),
+        )
+        .expect("add marker");
+        let snapshot = project_snapshot(editor.project());
+        assert_eq!(snapshot["markers"][0]["name"], "Intro");
+        assert_eq!(snapshot["markers"][0]["frame"], 45);
+        assert_eq!(snapshot["markers"][0]["color"], "green");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Timeline errors.
 
-use beacon_core::{ClipId, EffectId, Frame, TrackId};
+use beacon_core::{ClipId, EffectId, Frame, MarkerId, TrackId};
 use thiserror::Error;
 
 /// Errors produced by timeline edits and validation.
@@ -65,4 +65,24 @@ pub enum TimelineError {
     /// An effect parameter key must not be empty.
     #[error("effect parameter key must not be empty")]
     EmptyParameterKey,
+    /// No marker with this identifier exists.
+    #[error("marker {0} was not found")]
+    MarkerNotFound(MarkerId),
+    /// A marker identifier is already in use.
+    #[error("marker {0} already exists")]
+    DuplicateMarkerId(MarkerId),
+    /// A marker already occupies this frame.
+    #[error("a marker already exists at frame {0}")]
+    DuplicateMarkerFrame(Frame),
+    /// Markers must be stored in frame order.
+    #[error("marker at frame {current} follows marker at frame {previous}")]
+    UnsortedMarkers {
+        /// Previous marker frame.
+        previous: Frame,
+        /// Out-of-order marker frame.
+        current: Frame,
+    },
+    /// A marker name must not be empty.
+    #[error("marker name must not be empty")]
+    EmptyMarkerName,
 }

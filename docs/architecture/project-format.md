@@ -53,6 +53,14 @@ versioned and validated on load.
           }
         ]
       }
+    ],
+    "markers": [
+      {
+        "id": "3a4b5c6d-7e8f-4a0b-8c1d-2e3f4a5b6c7d",
+        "frame": 60,
+        "name": "Intro",
+        "color": "blue"
+      }
     ]
   },
   "media": {
@@ -95,8 +103,12 @@ JSON, while still supporting shared media elsewhere on disk.
 - Clip ranges are non-empty and half-open.
 - Clips on the same track do not overlap.
 - Clip IDs and track IDs are unique across the project.
+- Marker IDs are unique, marker names are non-empty, and marker frames are
+  unique. Markers are stored in frame order.
 - Effect instance IDs are unique within a clip.
 - Clip source ranges may be checked against known asset duration by commands.
+- A timeline without a `markers` field loads with no markers, so projects written
+  before markers were introduced remain readable.
 
 ## Compatibility policy
 

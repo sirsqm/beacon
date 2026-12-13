@@ -154,7 +154,7 @@ mod tests {
     use beacon_core::{AssetId, Frame, TimeRange, TrackId};
     use beacon_media::{MediaAsset, MediaKind};
     use beacon_project::ProjectSettings;
-    use beacon_timeline::TrackKind;
+    use beacon_timeline::{MarkerColor, TrackKind};
 
     fn editor_with_asset() -> (Editor, AssetId, TrackId, TrackId) {
         let mut project = Project::new("Editor", ProjectSettings::default()).expect("project");
@@ -503,5 +503,63 @@ mod tests {
             Err(CommandError::SourceRangeExceeded { requested, available })
                 if requested == Frame::new(450) && available == Frame::new(300)
         ));
+    }
+
+    #[test]
+    fn marker_commands_update_timeline_and_history() {
+        let (mut editor, _, _, _) = editor_with_asset();
+        let result = editor
+            .execute(&Command::AddMarker {
+                frame: Frame::new(45),
+                name: "Intro".to_owned(),
+                color: MarkerColor::Blue,
+            })
+            .expect("add marker");
+        let EntityRef::Marker(marker_id) = result.created[0] else {
+            panic!("expected marker");
+        };
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .marker(marker_id)
+                .expect("marker")
+                .name(),
+            "Intro"
+        );
+
+        editor
+            .execute(&Command::RenameMarker {
+                marker_id,
+                name: "Opening".to_owned(),
+            })
+            .expect("rename marker");
+        editor
+            .execute(&Command::SetMarkerColor {
+                marker_id,
+                color: MarkerColor::Green,
+            })
+            .expect("recolor marker");
+        editor
+            .execute(&Command::MoveMarker {
+                marker_id,
+                frame: Frame::new(60),
+            })
+            .expect("move marker");
+        let marker = editor
+            .project()
+            .timeline()
+            .marker(marker_id)
+            .expect("marker");
+        assert_eq!(marker.name(), "Opening");
+        assert_eq!(marker.color(), MarkerColor::Green);
+        assert_eq!(marker.frame(), Frame::new(60));
+
+        editor
+            .execute(&Command::RemoveMarker { marker_id })
+            .expect("remove marker");
+        assert!(editor.project().timeline().marker(marker_id).is_none());
+        assert!(editor.undo());
+        assert!(editor.project().timeline().marker(marker_id).is_some());
     }
 }
