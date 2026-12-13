@@ -1,0 +1,30 @@
+# Beacon documentation
+
+Start here if you are new to the repository.
+
+## Architecture
+
+- [Overview](architecture/overview.md) — layering, editing flow, invariants.
+- [Workspace](architecture/workspace.md) — crate responsibilities and rules.
+- [Project format](architecture/project-format.md) — JSON schema and compatibility.
+- [AI and MCP integration](architecture/ai-integration.md) — tool catalog and command bridge.
+
+## Development
+
+- [Setup](development/setup.md) — Windows and Linux prerequisites.
+- [Testing](development/testing.md) — test layers and quality gates.
+
+## Decisions
+
+- [ADR 0001](adr/0001-rust-and-ui-stack.md) — Rust, `eframe`/`egui`, and `wgpu`.
+- [ADR 0002](adr/0002-workspace-boundaries.md) — workspace and crate boundaries.
+- [ADR 0003](adr/0003-project-format.md) — versioned JSON project format.
+- [ADR 0004](adr/0004-command-layer.md) — command layer as the mutation boundary.
+- [ADR 0005](adr/0005-undo-strategy.md) — snapshot-based undo.
+- [ADR 0006](adr/0006-media-pipeline-deferred.md) — media backend selection deferred.
+- [ADR 0007](adr/0007-license.md) — MIT license.
+
+## Planning
+
+- [Roadmap](roadmap.md)
+- [Licensing](licensing.md)

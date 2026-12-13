@@ -1,0 +1,46 @@
+# Rust build output
+/target/
+**/*.rs.bk
+*.pdb
+*.ilk
+*.exp
+
+# Cargo local state
+.cargo/registry/
+.cargo/git/
+
+# Editor and IDE files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# OS files
+Thumbs.db
+Desktop.ini
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Local application data and exports
+/beacon-project.json
+/beacon-project.json.tmp
+/exports/
+/media/
+/recordings/
+*.log
+
+# Coverage and profiling output
+/coverage/
+*.profraw
+*.profdata
+perf.data*
+
+# Temporary files
+*.tmp
+*.temp
+/tmp/

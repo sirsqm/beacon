@@ -1,0 +1,23 @@
+[package]
+name = "beacon-ui"
+description = "Desktop user interface for Beacon."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+beacon-ai.workspace = true
+beacon-command.workspace = true
+beacon-core.workspace = true
+beacon-effects.workspace = true
+beacon-media.workspace = true
+beacon-project.workspace = true
+beacon-render.workspace = true
+beacon-timeline.workspace = true
+eframe.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,68 @@
+//! Timeline errors.
+
+use beacon_core::{ClipId, EffectId, Frame, TrackId};
+use thiserror::Error;
+
+/// Errors produced by timeline edits and validation.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum TimelineError {
+    /// No track with this identifier exists.
+    #[error("track {0} was not found")]
+    TrackNotFound(TrackId),
+    /// No clip with this identifier exists.
+    #[error("clip {0} was not found")]
+    ClipNotFound(ClipId),
+    /// A track identifier is already in use.
+    #[error("track {0} already exists")]
+    DuplicateTrackId(TrackId),
+    /// A clip identifier is already in use.
+    #[error("clip {0} already exists")]
+    DuplicateClipId(ClipId),
+    /// The track is locked against edits.
+    #[error("track {0} is locked")]
+    TrackLocked(TrackId),
+    /// A track name must not be empty.
+    #[error("track name must not be empty")]
+    EmptyTrackName,
+    /// A clip name must not be empty.
+    #[error("clip name must not be empty")]
+    EmptyClipName,
+    /// Clips must occupy at least one frame.
+    #[error("clip duration must be greater than zero")]
+    EmptyClip,
+    /// A clip overlaps an existing clip on the same track.
+    #[error("clip overlaps existing clip {existing} on track {track}")]
+    Overlap {
+        /// Existing clip that would be overlapped.
+        existing: ClipId,
+        /// Track containing both clips.
+        track: TrackId,
+    },
+    /// A split point must lie strictly inside a clip.
+    #[error("cannot split clip at frame {at}; clip spans {start}..{end}")]
+    InvalidSplit {
+        /// Requested split frame.
+        at: Frame,
+        /// Clip start.
+        start: Frame,
+        /// Clip end.
+        end: Frame,
+    },
+    /// Trimming would move the source range before its start.
+    #[error("trim would require {requested} source frames but only {available} are available")]
+    TrimOutOfSource {
+        /// Frames required before the current source start.
+        requested: Frame,
+        /// Frames available before the current source start.
+        available: Frame,
+    },
+    /// No effect with this identifier exists on the clip.
+    #[error("effect {0} was not found")]
+    EffectNotFound(EffectId),
+    /// An effect identifier is already used on the clip.
+    #[error("effect {0} already exists on the clip")]
+    DuplicateEffect(EffectId),
+    /// An effect parameter key must not be empty.
+    #[error("effect parameter key must not be empty")]
+    EmptyParameterKey,
+}

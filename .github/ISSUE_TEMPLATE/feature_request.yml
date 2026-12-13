@@ -1,0 +1,55 @@
+name: Feature request
+description: Propose a capability or improvement for Beacon.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Large features or architectural changes should begin as a discussion.
+        Please read the roadmap and ADRs before proposing a major direction.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow is difficult or missing?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Editing and timeline
+        - Media ingestion and playback
+        - Rendering and effects
+        - Audio
+        - Export
+        - Project format
+        - UI and accessibility
+        - AI and MCP
+        - Developer experience
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and the roadmap.
+          required: true
+        - label: I understand this project is in an early foundation phase.
+          required: true

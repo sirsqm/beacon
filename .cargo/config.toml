@@ -1,0 +1,5 @@
+[alias]
+fmt-check = "fmt --all -- --check"
+lint = "clippy --workspace --all-targets --all-features -- -D warnings"
+test-all = "test --workspace --all-targets --all-features"
+doc-check = "doc --workspace --no-deps"

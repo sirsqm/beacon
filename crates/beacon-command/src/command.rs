@@ -1,0 +1,578 @@
+//! The structured editing command set.
+
+use beacon_core::{AssetId, ClipId, EffectId, Frame, TimeRange, TrackId};
+use beacon_effects::{EffectError, EffectInstance, EffectRegistry, ParameterValue};
+use beacon_media::MediaAsset;
+use beacon_project::{Project, ProjectSettings};
+use beacon_timeline::{Clip, TrackKind};
+use serde::{Deserialize, Serialize};
+
+use crate::error::CommandError;
+use crate::result::{CommandResult, EntityRef};
+
+/// A serializable editing operation.
+///
+/// Commands are the single mutation path for project data. The UI, tests, and
+/// future AI/MCP bridge all apply edits through this type, which keeps undo,
+/// validation, and external automation consistent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum Command {
+    /// Renames the project.
+    RenameProject {
+        /// New project name.
+        name: String,
+    },
+    /// Replaces project settings.
+    SetProjectSettings {
+        /// New settings.
+        settings: ProjectSettings,
+    },
+    /// Adds a track.
+    AddTrack {
+        /// Track name.
+        name: String,
+        /// Track kind.
+        kind: TrackKind,
+    },
+    /// Removes a track and its clips.
+    RemoveTrack {
+        /// Track to remove.
+        track_id: TrackId,
+    },
+    /// Renames a track.
+    RenameTrack {
+        /// Track to rename.
+        track_id: TrackId,
+        /// New name.
+        name: String,
+    },
+    /// Mutes or unmutes a track.
+    SetTrackMuted {
+        /// Track to update.
+        track_id: TrackId,
+        /// New mute state.
+        muted: bool,
+    },
+    /// Locks or unlocks a track.
+    SetTrackLocked {
+        /// Track to update.
+        track_id: TrackId,
+        /// New lock state.
+        locked: bool,
+    },
+    /// Adds a clip to a track.
+    AddClip {
+        /// Destination track.
+        track_id: TrackId,
+        /// Source media asset.
+        asset_id: AssetId,
+        /// Clip name.
+        name: String,
+        /// Timeline start frame.
+        start: Frame,
+        /// Timeline duration in frames.
+        duration: Frame,
+        /// First source frame.
+        source_start: Frame,
+    },
+    /// Removes a clip.
+    RemoveClip {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to remove.
+        clip_id: ClipId,
+    },
+    /// Moves a clip on its current track.
+    MoveClip {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to move.
+        clip_id: ClipId,
+        /// New timeline start frame.
+        new_start: Frame,
+    },
+    /// Moves a clip to another track.
+    MoveClipToTrack {
+        /// Source track.
+        from_track: TrackId,
+        /// Clip to move.
+        clip_id: ClipId,
+        /// Destination track.
+        to_track: TrackId,
+        /// New timeline start frame.
+        new_start: Frame,
+    },
+    /// Splits a clip at a frame.
+    SplitClip {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to split.
+        clip_id: ClipId,
+        /// Frame at which to split.
+        at: Frame,
+    },
+    /// Trims a clip to a new timeline range.
+    TrimClip {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to trim.
+        clip_id: ClipId,
+        /// New inclusive start frame.
+        new_start: Frame,
+        /// New exclusive end frame.
+        new_end: Frame,
+    },
+    /// Renames a clip.
+    RenameClip {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to rename.
+        clip_id: ClipId,
+        /// New name.
+        name: String,
+    },
+    /// Enables or disables a clip.
+    SetClipEnabled {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to update.
+        clip_id: ClipId,
+        /// New enabled state.
+        enabled: bool,
+    },
+    /// Adds an effect instance to a clip.
+    AddEffect {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to update.
+        clip_id: ClipId,
+        /// Configured effect.
+        effect: EffectInstance,
+    },
+    /// Removes an effect instance from a clip.
+    RemoveEffect {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to update.
+        clip_id: ClipId,
+        /// Effect to remove.
+        effect_id: EffectId,
+    },
+    /// Enables or disables an effect instance.
+    SetEffectEnabled {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to update.
+        clip_id: ClipId,
+        /// Effect to update.
+        effect_id: EffectId,
+        /// New enabled state.
+        enabled: bool,
+    },
+    /// Sets an effect parameter.
+    SetEffectParameter {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to update.
+        clip_id: ClipId,
+        /// Effect to update.
+        effect_id: EffectId,
+        /// Parameter key.
+        key: String,
+        /// New value.
+        value: ParameterValue,
+    },
+    /// Adds a media asset to the project library.
+    AddMediaAsset {
+        /// Asset metadata.
+        asset: MediaAsset,
+    },
+    /// Removes an unused media asset from the project library.
+    RemoveMediaAsset {
+        /// Asset to remove.
+        asset_id: AssetId,
+    },
+}
+
+fn validate_effect(effect: &EffectInstance) -> Result<(), CommandError> {
+    let registry = EffectRegistry::with_builtins();
+    let definition = registry
+        .get(effect.effect_type())
+        .ok_or_else(|| EffectError::UnknownEffect(effect.effect_type().to_string()))?;
+    effect.validate_against(definition)?;
+    Ok(())
+}
+
+/// Names of every command, used by the AI tool catalog and documentation.
+pub const COMMAND_NAMES: &[&str] = &[
+    "rename_project",
+    "set_project_settings",
+    "add_track",
+    "remove_track",
+    "rename_track",
+    "set_track_muted",
+    "set_track_locked",
+    "add_clip",
+    "remove_clip",
+    "move_clip",
+    "move_clip_to_track",
+    "split_clip",
+    "trim_clip",
+    "rename_clip",
+    "set_clip_enabled",
+    "add_effect",
+    "remove_effect",
+    "set_effect_enabled",
+    "set_effect_parameter",
+    "add_media_asset",
+    "remove_media_asset",
+];
+
+impl Command {
+    /// Returns the stable command name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::RenameProject { .. } => "rename_project",
+            Self::SetProjectSettings { .. } => "set_project_settings",
+            Self::AddTrack { .. } => "add_track",
+            Self::RemoveTrack { .. } => "remove_track",
+            Self::RenameTrack { .. } => "rename_track",
+            Self::SetTrackMuted { .. } => "set_track_muted",
+            Self::SetTrackLocked { .. } => "set_track_locked",
+            Self::AddClip { .. } => "add_clip",
+            Self::RemoveClip { .. } => "remove_clip",
+            Self::MoveClip { .. } => "move_clip",
+            Self::MoveClipToTrack { .. } => "move_clip_to_track",
+            Self::SplitClip { .. } => "split_clip",
+            Self::TrimClip { .. } => "trim_clip",
+            Self::RenameClip { .. } => "rename_clip",
+            Self::SetClipEnabled { .. } => "set_clip_enabled",
+            Self::AddEffect { .. } => "add_effect",
+            Self::RemoveEffect { .. } => "remove_effect",
+            Self::SetEffectEnabled { .. } => "set_effect_enabled",
+            Self::SetEffectParameter { .. } => "set_effect_parameter",
+            Self::AddMediaAsset { .. } => "add_media_asset",
+            Self::RemoveMediaAsset { .. } => "remove_media_asset",
+        }
+    }
+
+    /// Returns a short human-readable description.
+    #[must_use]
+    pub const fn description(&self) -> &'static str {
+        match self {
+            Self::RenameProject { .. } => "Rename the project.",
+            Self::SetProjectSettings { .. } => "Replace project timing and raster settings.",
+            Self::AddTrack { .. } => "Add a video, audio, or subtitle track.",
+            Self::RemoveTrack { .. } => "Remove a track and all of its clips.",
+            Self::RenameTrack { .. } => "Rename a track.",
+            Self::SetTrackMuted { .. } => "Mute or unmute a track.",
+            Self::SetTrackLocked { .. } => "Lock or unlock a track against edits.",
+            Self::AddClip { .. } => "Add a media clip to a track.",
+            Self::RemoveClip { .. } => "Remove a clip from a track.",
+            Self::MoveClip { .. } => "Move a clip to a new start frame on its track.",
+            Self::MoveClipToTrack { .. } => "Move a clip to another track.",
+            Self::SplitClip { .. } => "Split a clip at a frame.",
+            Self::TrimClip { .. } => "Trim a clip to a new timeline range.",
+            Self::RenameClip { .. } => "Rename a clip.",
+            Self::SetClipEnabled { .. } => "Enable or disable a clip.",
+            Self::AddEffect { .. } => "Add an effect instance to a clip.",
+            Self::RemoveEffect { .. } => "Remove an effect instance from a clip.",
+            Self::SetEffectEnabled { .. } => "Enable or disable an effect instance.",
+            Self::SetEffectParameter { .. } => "Set a parameter on an effect instance.",
+            Self::AddMediaAsset { .. } => "Add a media asset to the project library.",
+            Self::RemoveMediaAsset { .. } => "Remove an unused media asset from the library.",
+        }
+    }
+
+    /// Applies this command to a project.
+    pub fn apply(&self, project: &mut Project) -> Result<CommandResult, CommandError> {
+        match self {
+            Self::RenameProject { name } => {
+                project.rename(name.clone())?;
+                Ok(CommandResult::new(format!("Renamed project to {name:?}")))
+            },
+            Self::SetProjectSettings { settings } => {
+                project.set_settings(*settings)?;
+                Ok(CommandResult::new("Updated project settings"))
+            },
+            Self::AddTrack { name, kind } => {
+                let track_id = project.timeline_mut().add_track(name.clone(), *kind)?;
+                Ok(
+                    CommandResult::new(format!("Added {} track {name:?}", kind.label()))
+                        .created(EntityRef::Track(track_id)),
+                )
+            },
+            Self::RemoveTrack { track_id } => {
+                let track = project.timeline_mut().remove_track(*track_id)?;
+                Ok(CommandResult::new(format!(
+                    "Removed track {:?} with {} clips",
+                    track.name(),
+                    track.clips().len()
+                ))
+                .removed(EntityRef::Track(*track_id)))
+            },
+            Self::RenameTrack { track_id, name } => {
+                project
+                    .timeline_mut()
+                    .rename_track(*track_id, name.clone())?;
+                Ok(CommandResult::new(format!("Renamed track to {name:?}")))
+            },
+            Self::SetTrackMuted { track_id, muted } => {
+                project.timeline_mut().set_track_muted(*track_id, *muted)?;
+                let state = if *muted { "muted" } else { "unmuted" };
+                Ok(CommandResult::new(format!("Track {state}")))
+            },
+            Self::SetTrackLocked { track_id, locked } => {
+                project
+                    .timeline_mut()
+                    .set_track_locked(*track_id, *locked)?;
+                let state = if *locked { "locked" } else { "unlocked" };
+                Ok(CommandResult::new(format!("Track {state}")))
+            },
+            Self::AddClip {
+                track_id,
+                asset_id,
+                name,
+                start,
+                duration,
+                source_start,
+            } => {
+                let asset = project
+                    .media()
+                    .get(*asset_id)
+                    .ok_or(CommandError::AssetNotFound(*asset_id))?;
+                let requested_end = source_start.saturating_add(*duration);
+                if let Some(available) = asset.duration()
+                    && requested_end > available
+                {
+                    return Err(CommandError::SourceRangeExceeded {
+                        requested: requested_end,
+                        available,
+                    });
+                }
+                let clip = Clip::new(
+                    *asset_id,
+                    name.clone(),
+                    TimeRange::new(*start, *duration),
+                    *source_start,
+                )?;
+                let clip_id = project.timeline_mut().add_clip(*track_id, clip)?;
+                Ok(CommandResult::new(format!("Added clip {name:?}"))
+                    .created(EntityRef::Clip(clip_id)))
+            },
+            Self::RemoveClip { track_id, clip_id } => {
+                let clip = project.timeline_mut().remove_clip(*track_id, *clip_id)?;
+                Ok(
+                    CommandResult::new(format!("Removed clip {:?}", clip.name()))
+                        .removed(EntityRef::Clip(*clip_id)),
+                )
+            },
+            Self::MoveClip {
+                track_id,
+                clip_id,
+                new_start,
+            } => {
+                project
+                    .timeline_mut()
+                    .move_clip(*track_id, *clip_id, *new_start)?;
+                Ok(CommandResult::new(format!(
+                    "Moved clip to frame {}",
+                    new_start.get()
+                )))
+            },
+            Self::MoveClipToTrack {
+                from_track,
+                clip_id,
+                to_track,
+                new_start,
+            } => {
+                project.timeline_mut().move_clip_to_track(
+                    *from_track,
+                    *clip_id,
+                    *to_track,
+                    *new_start,
+                )?;
+                Ok(CommandResult::new(format!(
+                    "Moved clip to frame {} on another track",
+                    new_start.get()
+                )))
+            },
+            Self::SplitClip {
+                track_id,
+                clip_id,
+                at,
+            } => {
+                let (first, second) = project
+                    .timeline_mut()
+                    .split_clip(*track_id, *clip_id, *at)?;
+                Ok(
+                    CommandResult::new(format!("Split clip at frame {}", at.get()))
+                        .created(EntityRef::Clip(second))
+                        .created(EntityRef::Clip(first)),
+                )
+            },
+            Self::TrimClip {
+                track_id,
+                clip_id,
+                new_start,
+                new_end,
+            } => {
+                let clip = project
+                    .timeline()
+                    .clip(*track_id, *clip_id)
+                    .ok_or_else(|| CommandError::Invalid("clip not found".to_owned()))?;
+                let asset = project
+                    .media()
+                    .get(clip.asset_id())
+                    .ok_or(CommandError::AssetNotFound(clip.asset_id()))?;
+                let old_start = clip.range().start();
+                let source_start = if *new_start >= old_start {
+                    clip.source_start()
+                        .saturating_add(new_start.saturating_sub(old_start))
+                } else {
+                    clip.source_start()
+                        .saturating_sub(old_start.saturating_sub(*new_start))
+                };
+                let requested = source_start.saturating_add(new_end.saturating_sub(*new_start));
+                if let Some(available) = asset.duration()
+                    && requested > available
+                {
+                    return Err(CommandError::SourceRangeExceeded {
+                        requested,
+                        available,
+                    });
+                }
+                project
+                    .timeline_mut()
+                    .trim_clip(*track_id, *clip_id, *new_start, *new_end)?;
+                Ok(CommandResult::new(format!(
+                    "Trimmed clip to {}..{}",
+                    new_start.get(),
+                    new_end.get()
+                )))
+            },
+            Self::RenameClip {
+                track_id,
+                clip_id,
+                name,
+            } => {
+                project
+                    .timeline_mut()
+                    .rename_clip(*track_id, *clip_id, name.clone())?;
+                Ok(CommandResult::new(format!("Renamed clip to {name:?}")))
+            },
+            Self::SetClipEnabled {
+                track_id,
+                clip_id,
+                enabled,
+            } => {
+                project
+                    .timeline_mut()
+                    .set_clip_enabled(*track_id, *clip_id, *enabled)?;
+                let state = if *enabled { "enabled" } else { "disabled" };
+                Ok(CommandResult::new(format!("Clip {state}")))
+            },
+            Self::AddEffect {
+                track_id,
+                clip_id,
+                effect,
+            } => {
+                validate_effect(effect)?;
+                let effect_id =
+                    project
+                        .timeline_mut()
+                        .add_effect(*track_id, *clip_id, effect.clone())?;
+                Ok(
+                    CommandResult::new(format!("Added effect {}", effect.effect_type()))
+                        .created(EntityRef::Effect(effect_id)),
+                )
+            },
+            Self::RemoveEffect {
+                track_id,
+                clip_id,
+                effect_id,
+            } => {
+                project
+                    .timeline_mut()
+                    .remove_effect(*track_id, *clip_id, *effect_id)?;
+                Ok(CommandResult::new("Removed effect").removed(EntityRef::Effect(*effect_id)))
+            },
+            Self::SetEffectEnabled {
+                track_id,
+                clip_id,
+                effect_id,
+                enabled,
+            } => {
+                project
+                    .timeline_mut()
+                    .set_effect_enabled(*track_id, *clip_id, *effect_id, *enabled)?;
+                let state = if *enabled { "enabled" } else { "disabled" };
+                Ok(CommandResult::new(format!("Effect {state}")))
+            },
+            Self::SetEffectParameter {
+                track_id,
+                clip_id,
+                effect_id,
+                key,
+                value,
+            } => {
+                project.timeline_mut().set_effect_parameter(
+                    *track_id,
+                    *clip_id,
+                    *effect_id,
+                    key.clone(),
+                    value.clone(),
+                )?;
+                Ok(CommandResult::new(format!("Set effect parameter {key:?}")))
+            },
+            Self::AddMediaAsset { asset } => {
+                let asset_id = asset.id();
+                project.add_asset(asset.clone())?;
+                Ok(
+                    CommandResult::new(format!("Added media {:?}", asset.name()))
+                        .created(EntityRef::Asset(asset_id)),
+                )
+            },
+            Self::RemoveMediaAsset { asset_id } => {
+                let in_use = project
+                    .timeline()
+                    .tracks()
+                    .iter()
+                    .flat_map(|track| track.clips())
+                    .any(|clip| clip.asset_id() == *asset_id);
+                if in_use {
+                    return Err(CommandError::AssetInUse(*asset_id));
+                }
+                project.remove_asset(*asset_id)?;
+                Ok(CommandResult::new("Removed media asset").removed(EntityRef::Asset(*asset_id)))
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_names_are_unique_and_non_empty() {
+        let mut names = std::collections::HashSet::new();
+        for name in COMMAND_NAMES {
+            assert!(!name.is_empty());
+            assert!(names.insert(*name), "duplicate command name {name}");
+        }
+    }
+
+    #[test]
+    fn commands_round_trip_through_json() {
+        let command = Command::RenameProject {
+            name: "New name".to_owned(),
+        };
+        let json = serde_json::to_string(&command).expect("serialize");
+        assert!(json.contains("\"command\":\"rename_project\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(command, decoded);
+    }
+}

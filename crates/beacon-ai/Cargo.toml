@@ -1,0 +1,24 @@
+[package]
+name = "beacon-ai"
+description = "MCP-ready tool catalog and command bridge for Beacon."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+beacon-command.workspace = true
+beacon-core.workspace = true
+beacon-project.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+beacon-media.workspace = true
+beacon-render.workspace = true

@@ -1,0 +1,100 @@
+# Project format
+
+Beacon projects are UTF-8 JSON documents. JSON was chosen for inspectability,
+tooling support, and a straightforward path to AI/MCP integration. The format is
+versioned and validated on load.
+
+## Versioning
+
+- `schema_version` is an integer and currently `1`.
+- A build rejects files whose version is newer than it supports.
+- Unknown fields are ignored for forward compatibility.
+- Structural invariants are checked after deserialization by
+  `Project::validate` and `Timeline::validate`.
+- A migration hook will be added when the first breaking change is required.
+
+## Example
+
+```json
+{
+  "schema_version": 1,
+  "name": "Beacon Demo",
+  "settings": {
+    "frame_rate": { "numerator": 30, "denominator": 1 },
+    "resolution": { "width": 1920, "height": 1080 },
+    "sample_rate": 48000
+  },
+  "timeline": {
+    "tracks": [
+      {
+        "id": "2f3c9a5e-7f11-4a0b-9b1c-0d4a3f1e8c21",
+        "name": "Video 1",
+        "kind": "video",
+        "muted": false,
+        "locked": false,
+        "clips": [
+          {
+            "id": "6b7d2f70-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+            "asset_id": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+            "name": "Aurora",
+            "range": { "start": 0, "duration": 150 },
+            "source_start": 0,
+            "enabled": true,
+            "effects": [
+              {
+                "id": "8c9d0e1f-2a3b-4c5d-8e9f-0a1b2c3d4e5f",
+                "effect": "opacity",
+                "enabled": true,
+                "parameters": {
+                  "amount": { "type": "float", "value": 1.0 }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "media": {
+    "assets": [
+      {
+        "id": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+        "name": "Aurora.mp4",
+        "path": "media/aurora.mp4",
+        "kind": "video",
+        "duration": 300,
+        "resolution": { "width": 1920, "height": 1080 },
+        "audio": { "sample_rate": 48000, "channels": 2 }
+      }
+    ]
+  }
+}
+```
+
+## Invariants
+
+- Project and track names are non-empty after trimming.
+- Frame rates are rational and within `1..=1000` fps.
+- Resolutions have non-zero width and height.
+- Sample rates are within `8000..=192000` Hz.
+- Clip ranges are non-empty and half-open.
+- Clips on the same track do not overlap.
+- Clip IDs and track IDs are unique across the project.
+- Effect instance IDs are unique within a clip.
+- Clip source ranges may be checked against known asset duration by commands.
+
+## Compatibility policy
+
+The project format is a public interface. Breaking changes require:
+
+1. an ADR,
+2. a schema version increment,
+3. a migration path or an explicit rejection message,
+4. round-trip and migration tests.
+
+## Why JSON instead of a binary format
+
+Binary formats can be faster and smaller, but Beacon's project files are expected
+to be small relative to media, and inspectability is valuable for debugging,
+version control, and AI agents. A binary sidecar cache can be introduced later
+without changing the canonical document format.

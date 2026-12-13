@@ -1,0 +1,332 @@
+//! Editor session with command execution and undo/redo.
+
+use std::collections::VecDeque;
+
+use beacon_project::Project;
+
+use crate::command::Command;
+use crate::error::CommandError;
+use crate::result::CommandResult;
+
+/// Maximum number of project snapshots retained for undo.
+pub const MAX_UNDO_DEPTH: usize = 128;
+
+/// An editing session around a project document.
+///
+/// Undo is snapshot-based. This favours correctness and simple invariants while
+/// projects are small; the command boundary allows a more compact inverse
+/// history to be introduced later without changing callers.
+#[derive(Debug)]
+pub struct Editor {
+    project: Project,
+    undo: VecDeque<Project>,
+    redo: VecDeque<Project>,
+    revision: u64,
+    dirty: bool,
+}
+
+impl Editor {
+    /// Creates an editor session for a project.
+    #[must_use]
+    pub fn new(project: Project) -> Self {
+        Self {
+            project,
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
+            revision: 0,
+            dirty: false,
+        }
+    }
+
+    /// Returns the current project.
+    #[must_use]
+    pub const fn project(&self) -> &Project {
+        &self.project
+    }
+
+    /// Applies a command, recording an undo snapshot on success.
+    pub fn execute(&mut self, command: &Command) -> Result<CommandResult, CommandError> {
+        let snapshot = self.project.clone();
+        match command.apply(&mut self.project) {
+            Ok(result) => {
+                self.push_undo(snapshot);
+                self.redo.clear();
+                self.revision = self.revision.saturating_add(1);
+                self.dirty = true;
+                Ok(result)
+            },
+            Err(error) => {
+                // Commands are intended to be atomic; restoring the snapshot
+                // makes that guarantee hold even if a future command mutates
+                // before discovering an error.
+                self.project = snapshot;
+                Err(error)
+            },
+        }
+    }
+
+    /// Undoes the most recent command.
+    pub fn undo(&mut self) -> bool {
+        let Some(previous) = self.undo.pop_back() else {
+            return false;
+        };
+        let current = std::mem::replace(&mut self.project, previous);
+        self.redo.push_back(current);
+        self.revision = self.revision.saturating_add(1);
+        self.dirty = true;
+        true
+    }
+
+    /// Redoes the most recently undone command.
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo.pop_back() else {
+            return false;
+        };
+        let current = std::mem::replace(&mut self.project, next);
+        self.push_undo(current);
+        self.revision = self.revision.saturating_add(1);
+        self.dirty = true;
+        true
+    }
+
+    /// Returns `true` when an undo step is available.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Returns `true` when a redo step is available.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Returns the number of retained undo snapshots.
+    #[must_use]
+    pub fn undo_depth(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Returns the number of retained redo snapshots.
+    #[must_use]
+    pub fn redo_depth(&self) -> usize {
+        self.redo.len()
+    }
+
+    /// Returns a monotonically increasing revision counter.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Returns whether the project has unsaved changes.
+    #[must_use]
+    pub const fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// Marks the project as saved.
+    pub fn mark_saved(&mut self) {
+        self.dirty = false;
+    }
+
+    /// Replaces the project and clears history, for example after loading a file.
+    pub fn replace_project(&mut self, project: Project) {
+        self.project = project;
+        self.undo.clear();
+        self.redo.clear();
+        self.revision = self.revision.saturating_add(1);
+        self.dirty = false;
+    }
+
+    fn push_undo(&mut self, snapshot: Project) {
+        if self.undo.len() == MAX_UNDO_DEPTH {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(snapshot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::result::EntityRef;
+    use beacon_core::{AssetId, Frame, TrackId};
+    use beacon_media::{MediaAsset, MediaKind};
+    use beacon_project::ProjectSettings;
+
+    fn editor_with_asset() -> (Editor, AssetId, TrackId, TrackId) {
+        let mut project = Project::new("Editor", ProjectSettings::default()).expect("project");
+        let asset = MediaAsset::new(
+            AssetId::new(),
+            "asset.mp4",
+            "media/asset.mp4",
+            MediaKind::Video,
+        )
+        .expect("asset")
+        .with_duration(Frame::new(300));
+        let asset_id = asset.id();
+        project.add_asset(asset).expect("asset");
+        let video_track = project.timeline().tracks()[0].id();
+        let audio_track = project.timeline().tracks()[1].id();
+        (Editor::new(project), asset_id, video_track, audio_track)
+    }
+
+    fn add_clip(asset_id: AssetId, track_id: TrackId) -> Command {
+        Command::AddClip {
+            track_id,
+            asset_id,
+            name: "clip".to_owned(),
+            start: Frame::new(10),
+            duration: Frame::new(100),
+            source_start: Frame::ZERO,
+        }
+    }
+
+    #[test]
+    fn execute_records_undo_and_redo() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let result = editor
+            .execute(&add_clip(asset_id, video_track))
+            .expect("add clip");
+        assert_eq!(result.created.len(), 1);
+        assert_eq!(editor.project().timeline().duration(), Frame::new(110));
+        assert!(editor.can_undo());
+        assert!(editor.is_dirty());
+
+        assert!(editor.undo());
+        assert_eq!(editor.project().timeline().duration(), Frame::ZERO);
+        assert!(editor.can_redo());
+
+        assert!(editor.redo());
+        assert_eq!(editor.project().timeline().duration(), Frame::new(110));
+    }
+
+    #[test]
+    fn failed_commands_leave_project_unchanged() {
+        let (mut editor, _, video_track, _) = editor_with_asset();
+        let missing_asset = AssetId::new();
+        let error = editor
+            .execute(&add_clip(missing_asset, video_track))
+            .expect_err("missing asset");
+        assert!(matches!(error, CommandError::AssetNotFound(id) if id == missing_asset));
+        assert_eq!(editor.project().timeline().duration(), Frame::ZERO);
+        assert!(!editor.can_undo());
+        assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn new_command_clears_redo() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        editor
+            .execute(&add_clip(asset_id, video_track))
+            .expect("add clip");
+        assert!(editor.undo());
+        assert!(editor.can_redo());
+        editor
+            .execute(&Command::RenameProject {
+                name: "Renamed".to_owned(),
+            })
+            .expect("rename");
+        assert!(!editor.can_redo());
+    }
+
+    #[test]
+    fn save_and_replace_reset_dirty_state() {
+        let (mut editor, _, _, _) = editor_with_asset();
+        editor
+            .execute(&Command::RenameProject {
+                name: "Renamed".to_owned(),
+            })
+            .expect("rename");
+        assert!(editor.is_dirty());
+        editor.mark_saved();
+        assert!(!editor.is_dirty());
+
+        let project = Project::new("Loaded", ProjectSettings::default()).expect("project");
+        editor.replace_project(project);
+        assert!(!editor.is_dirty());
+        assert!(!editor.can_undo());
+        assert!(!editor.can_redo());
+    }
+
+    #[test]
+    fn source_ranges_are_checked_against_asset_duration() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let command = Command::AddClip {
+            track_id: video_track,
+            asset_id,
+            name: "too long".to_owned(),
+            start: Frame::ZERO,
+            duration: Frame::new(200),
+            source_start: Frame::new(200),
+        };
+        assert!(matches!(
+            editor.execute(&command),
+            Err(CommandError::SourceRangeExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn assets_in_use_cannot_be_removed() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        editor
+            .execute(&add_clip(asset_id, video_track))
+            .expect("add clip");
+        assert!(matches!(
+            editor.execute(&Command::RemoveMediaAsset { asset_id }),
+            Err(CommandError::AssetInUse(id)) if id == asset_id
+        ));
+    }
+
+    #[test]
+    fn trim_beyond_source_is_rejected() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let result = editor
+            .execute(&add_clip(asset_id, video_track))
+            .expect("add clip");
+        let EntityRef::Clip(clip_id) = result.created[0] else {
+            panic!("expected clip");
+        };
+        let error = editor
+            .execute(&Command::TrimClip {
+                track_id: video_track,
+                clip_id,
+                new_start: Frame::ZERO,
+                new_end: Frame::new(400),
+            })
+            .expect_err("trim beyond source");
+        assert!(matches!(
+            error,
+            CommandError::SourceRangeExceeded { requested, available }
+                if requested == Frame::new(400) && available == Frame::new(300)
+        ));
+        let clip = editor
+            .project()
+            .timeline()
+            .clip(video_track, clip_id)
+            .expect("clip");
+        assert_eq!(clip.range().start(), Frame::new(10));
+        assert_eq!(clip.range().duration(), Frame::new(100));
+    }
+
+    #[test]
+    fn split_command_creates_second_clip() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let result = editor
+            .execute(&add_clip(asset_id, video_track))
+            .expect("add clip");
+        let EntityRef::Clip(clip_id) = result.created[0] else {
+            panic!("expected clip");
+        };
+        let split = editor
+            .execute(&Command::SplitClip {
+                track_id: video_track,
+                clip_id,
+                at: Frame::new(60),
+            })
+            .expect("split");
+        assert_eq!(split.created.len(), 2);
+        assert_eq!(editor.project().timeline().tracks()[0].clips().len(), 2);
+    }
+}
