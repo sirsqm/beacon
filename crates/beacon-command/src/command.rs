@@ -2,9 +2,9 @@
 
 use beacon_core::{AssetId, ClipId, EffectId, Frame, TimeRange, TrackId};
 use beacon_effects::{EffectError, EffectInstance, EffectRegistry, ParameterValue};
-use beacon_media::MediaAsset;
+use beacon_media::{MediaAsset, MediaKind};
 use beacon_project::{Project, ProjectSettings};
-use beacon_timeline::{Clip, TrackKind};
+use beacon_timeline::{Clip, TimelineError, TrackKind};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CommandError;
@@ -204,6 +204,30 @@ fn validate_effect(effect: &EffectInstance) -> Result<(), CommandError> {
     Ok(())
 }
 
+fn ensure_track_accepts_asset(
+    project: &Project,
+    track_id: TrackId,
+    asset: &MediaAsset,
+) -> Result<(), CommandError> {
+    let track = project
+        .timeline()
+        .track(track_id)
+        .ok_or(TimelineError::TrackNotFound(track_id))?;
+    let compatible = match track.kind() {
+        TrackKind::Video => asset.kind().is_visual(),
+        TrackKind::Audio => asset.kind() == MediaKind::Audio,
+        TrackKind::Subtitle => false,
+    };
+    if compatible {
+        Ok(())
+    } else {
+        Err(CommandError::IncompatibleTrack {
+            media: asset.kind(),
+            track: track.kind(),
+        })
+    }
+}
+
 /// Names of every command, used by the AI tool catalog and documentation.
 pub const COMMAND_NAMES: &[&str] = &[
     "rename_project",
@@ -343,6 +367,7 @@ impl Command {
                     .media()
                     .get(*asset_id)
                     .ok_or(CommandError::AssetNotFound(*asset_id))?;
+                ensure_track_accepts_asset(project, *track_id, asset)?;
                 let requested_end = source_start.saturating_add(*duration);
                 if let Some(available) = asset.duration()
                     && requested_end > available
@@ -388,6 +413,15 @@ impl Command {
                 to_track,
                 new_start,
             } => {
+                let clip = project
+                    .timeline()
+                    .clip(*from_track, *clip_id)
+                    .ok_or(TimelineError::ClipNotFound(*clip_id))?;
+                let asset = project
+                    .media()
+                    .get(clip.asset_id())
+                    .ok_or(CommandError::AssetNotFound(clip.asset_id()))?;
+                ensure_track_accepts_asset(project, *to_track, asset)?;
                 project.timeline_mut().move_clip_to_track(
                     *from_track,
                     *clip_id,
@@ -432,8 +466,13 @@ impl Command {
                     clip.source_start()
                         .saturating_add(new_start.saturating_sub(old_start))
                 } else {
-                    clip.source_start()
-                        .saturating_sub(old_start.saturating_sub(*new_start))
+                    let back = old_start.saturating_sub(*new_start);
+                    if back > clip.source_start() {
+                        return Err(CommandError::SourceRangeUnderflow {
+                            shortfall: back.saturating_sub(clip.source_start()),
+                        });
+                    }
+                    clip.source_start().saturating_sub(back)
                 };
                 let requested = source_start.saturating_add(new_end.saturating_sub(*new_start));
                 if let Some(available) = asset.duration()

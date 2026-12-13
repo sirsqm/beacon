@@ -2,9 +2,9 @@
 
 use beacon_core::{AssetId, Frame};
 use beacon_effects::EffectError;
-use beacon_media::MediaError;
+use beacon_media::{MediaError, MediaKind};
 use beacon_project::ProjectError;
-use beacon_timeline::TimelineError;
+use beacon_timeline::{TimelineError, TrackKind};
 use thiserror::Error;
 
 /// Errors produced while applying an editing command.
@@ -35,6 +35,20 @@ pub enum CommandError {
         requested: Frame,
         /// Exclusive source end frame available.
         available: Frame,
+    },
+    /// A trim would move the clip before the start of its source asset.
+    #[error("trim needs {shortfall} source frames before the start of the asset")]
+    SourceRangeUnderflow {
+        /// Number of source frames the trim would move before frame zero.
+        shortfall: Frame,
+    },
+    /// A media asset cannot be placed on the destination track kind.
+    #[error("cannot place {media:?} media on a {track:?} track")]
+    IncompatibleTrack {
+        /// Kind of media being placed.
+        media: MediaKind,
+        /// Destination track kind.
+        track: TrackKind,
     },
     /// The command is structurally invalid.
     #[error("invalid command: {0}")]

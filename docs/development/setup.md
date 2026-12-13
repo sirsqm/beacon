@@ -12,6 +12,19 @@ rustup component add rustfmt clippy
 
 The repository pins the channel in `rust-toolchain.toml`.
 
+## FFmpeg
+
+Beacon uses an FFmpeg sidecar for media import, probing, thumbnails, and
+waveforms. FFmpeg is a runtime dependency; the build itself does not need FFmpeg
+headers or libraries.
+
+- `ffmpeg` and `ffprobe` must be on `PATH`, or
+- set `BEACON_FFMPEG` and `BEACON_FFPROBE` to explicit binary paths.
+
+Media integration tests generate short fixtures with FFmpeg and skip with an
+explanatory message when the binaries are unavailable. See
+[ADR 0008](../adr/0008-media-backend.md).
+
 ## Windows
 
 Windows is the primary development and release target.
@@ -25,6 +38,18 @@ Windows is the primary development and release target.
 ```powershell
 rustc --version
 cargo --version
+```
+
+4. Install FFmpeg and make sure `ffmpeg` and `ffprobe` are on `PATH`:
+
+```powershell
+winget install --id Gyan.FFmpeg
+```
+
+or, with Chocolatey:
+
+```powershell
+choco install ffmpeg -y
 ```
 
 No additional system libraries are required for the default `wgpu` backend.
@@ -41,12 +66,14 @@ sudo apt-get install -y \
   libwayland-dev libx11-dev libxcb1-dev \
   libxcursor-dev libxi-dev libxrandr-dev \
   libgl1-mesa-dev libegl1-mesa-dev \
-  libasound2-dev libudev-dev libfontconfig1-dev
+  libasound2-dev libudev-dev libfontconfig1-dev \
+  ffmpeg
 ```
 
 Fedora equivalents include `libxkbcommon-devel`, `wayland-devel`, `libX11-devel`,
 `libXcursor-devel`, `libXi-devel`, `libXrandr-devel`, `mesa-libGL-devel`,
-`alsa-lib-devel`, `systemd-devel`, and `fontconfig-devel`.
+`alsa-lib-devel`, `systemd-devel`, and `fontconfig-devel`, plus `ffmpeg-free` or
+`ffmpeg` from RPM Fusion.
 
 ## Build and run
 

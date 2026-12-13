@@ -64,6 +64,7 @@ versioned and validated on load.
         "kind": "video",
         "duration": 300,
         "resolution": { "width": 1920, "height": 1080 },
+        "source_frame_rate": { "numerator": 30000, "denominator": 1001 },
         "audio": { "sample_rate": 48000, "channels": 2 }
       }
     ]
@@ -77,6 +78,9 @@ versioned and validated on load.
 - Frame rates are rational and within `1..=1000` fps.
 - Resolutions have non-zero width and height.
 - Sample rates are within `8000..=192000` Hz.
+- Optional asset fields (`duration`, `resolution`, `source_frame_rate`, `audio`,
+  codec names) may be absent when a container does not expose them; readers must
+  not assume they exist.
 - Clip ranges are non-empty and half-open.
 - Clips on the same track do not overlap.
 - Clip IDs and track IDs are unique across the project.

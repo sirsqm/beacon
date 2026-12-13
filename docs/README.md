@@ -21,8 +21,9 @@ Start here if you are new to the repository.
 - [ADR 0003](adr/0003-project-format.md) — versioned JSON project format.
 - [ADR 0004](adr/0004-command-layer.md) — command layer as the mutation boundary.
 - [ADR 0005](adr/0005-undo-strategy.md) — snapshot-based undo.
-- [ADR 0006](adr/0006-media-pipeline-deferred.md) — media backend selection deferred.
+- [ADR 0006](adr/0006-media-pipeline-deferred.md) — media pipeline selection deferred.
 - [ADR 0007](adr/0007-license.md) — MIT license.
+- [ADR 0008](adr/0008-media-backend.md) — FFmpeg sidecar for media ingestion.
 
 ## Planning
 

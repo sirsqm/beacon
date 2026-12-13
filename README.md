@@ -10,10 +10,11 @@ Beacon is a long-term, open-source desktop video editor written in Rust. It is
 being built around a modular, platform-independent core so that editing,
 rendering, export, and automation can evolve independently.
 
-The project is in an **early foundation phase**. The repository currently
-contains the workspace architecture, a command-driven editing model, a working
-desktop shell with an interactive timeline, and the test and CI infrastructure
-needed to grow safely. Media decoding and encoding are not implemented yet.
+The project is in an **early foundation phase**. The repository contains the
+workspace architecture, a command-driven editing model, a working desktop shell
+with an interactive timeline, real media ingestion through FFmpeg, and the test
+and CI infrastructure needed to grow safely. Preview compositing, real-time
+playback, audio output, and export are not implemented yet.
 
 ## Philosophy
 
@@ -32,17 +33,22 @@ needed to grow safely. Media decoding and encoding are not implemented yet.
 - Project documents with versioned JSON serialization and round-trip tests.
 - A structured command layer with validation, structured results, and undo/redo.
 - An MCP-ready tool catalog and JSON command bridge.
+- Real media import through an FFmpeg sidecar: probing, metadata, thumbnails,
+  waveform peaks, and background worker execution.
+- Native open/save/import file dialogs.
 - A native desktop shell built with `eframe`/`egui` and `wgpu`:
-  media bin, preview plan, inspector, effect controls, and an interactive
-  timeline with scrubbing, selection, splitting, trimming, and track controls.
+  media bin with thumbnails and waveforms, preview plan, inspector, effect
+  controls, and an interactive timeline with scrubbing, selection, splitting,
+  trimming, and track controls.
 - Formatting, linting, documentation, test, and cross-platform CI configuration.
 
 ## Not implemented yet
 
-Beacon does **not** decode, play, or encode real media yet. The demo project
-uses metadata-only assets so the editing model and UI can be exercised without
-pretending a media pipeline exists. FFmpeg integration, GPU compositing, audio
-device output, and real export are planned roadmap items.
+Beacon does **not** play or encode media yet. The preview panel shows a decoded
+thumbnail for the active video layer rather than a real-time composited frame.
+GPU compositing, audio device output, playback clocks, and export encoding are
+planned roadmap items. The FFmpeg sidecar is an ingestion backend; real-time
+playback will use an FFmpeg bindings backend behind the same traits.
 
 ## Architecture at a glance
 
@@ -71,7 +77,7 @@ on the UI, and the UI does not own editing state. Every mutation is a
 | --- | --- |
 | `beacon-core` | Typed IDs, frame-accurate time, ranges, resolutions, core errors |
 | `beacon-effects` | Effect definitions, parameter schemas, registry |
-| `beacon-media` | Media asset metadata, library, probing interface |
+| `beacon-media` | Media metadata, probing, thumbnails, waveforms, decoder traits, worker |
 | `beacon-audio` | Audio formats, buffers, gain, deterministic mixing |
 | `beacon-timeline` | Tracks, clips, overlap validation, trim/split/move operations |
 | `beacon-project` | Project settings, document model, versioned JSON persistence |
@@ -91,6 +97,9 @@ See [docs/architecture/workspace.md](docs/architecture/workspace.md) for details
 - Rust 1.95 or newer (install with [rustup](https://rustup.rs/)).
 - Windows 10/11 with the MSVC toolchain, or Linux with the development packages
   listed in [docs/development/setup.md](docs/development/setup.md).
+- FFmpeg with `ffmpeg` and `ffprobe` on `PATH`, or set
+  `BEACON_FFMPEG` and `BEACON_FFPROBE`. FFmpeg is a runtime dependency for media
+  import; building Beacon does not require FFmpeg development libraries.
 
 ### Build and run
 
@@ -98,9 +107,11 @@ See [docs/architecture/workspace.md](docs/architecture/workspace.md) for details
 cargo run -p beacon-app
 ```
 
-The first launch opens a demo project. Use the media bin to add metadata-only
-assets to the timeline, select clips to inspect them, and press Play to scrub the
-preview plan.
+The first launch opens a demo project. Use **Import media…** to probe a real
+video, audio, or image file. Imported assets show a thumbnail and, when audio is
+present, a waveform. Add an asset to the timeline, select clips to inspect them,
+and press Play to scrub the preview plan. The preview shows the active video
+layer's thumbnail until real-time compositing lands.
 
 ### Quality checks
 

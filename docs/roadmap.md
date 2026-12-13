@@ -3,7 +3,7 @@
 The roadmap is directional, not a promise of dates. Each phase should leave the
 repository buildable, tested, and documented.
 
-## Phase 0 — Foundation (current)
+## Phase 0 — Foundation (complete)
 
 - [x] Cargo workspace and crate boundaries
 - [x] Typed IDs, frame-accurate time, validated timeline model
@@ -16,17 +16,19 @@ repository buildable, tested, and documented.
 Exit criteria: `cargo test`, `cargo clippy -D warnings`, and the desktop shell
 run on Windows and Linux.
 
-## Phase 1 — Real media ingestion
+## Phase 1 — Real media ingestion (current)
 
-- Evaluate and select a decoding stack (FFmpeg bindings versus pure-Rust
-  decoders) in an ADR.
-- Implement `MediaProbe` for common video, audio, and image formats.
-- Generate thumbnails and waveform peaks in a worker pool.
-- Replace metadata-only demo assets with imported files.
-- Add explicit, tested error handling for corrupt or unsupported media.
+- [x] Select the ingestion backend in an ADR (FFmpeg sidecar; see ADR 0008).
+- [x] Implement probing for common video, audio, and image formats.
+- [x] Generate thumbnails and waveform peaks in a bounded worker.
+- [x] Support imported files in the media bin alongside the demo project.
+- [x] Add explicit, tested error handling for corrupt or unsupported media.
+- [ ] Add a frame cache and preview frame pipeline on top of the decoder traits.
+- [ ] Persist and resolve media paths relative to the project file.
 
 Exit criteria: import a real file, see its metadata, thumbnail, and waveform, and
-place it on the timeline without blocking the UI.
+place it on the timeline without blocking the UI. This is met for the ingestion
+slice; the frame cache is the remaining Phase 1 work.
 
 ## Phase 2 — Preview rendering and playback
 

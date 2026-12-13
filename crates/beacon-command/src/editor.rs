@@ -154,6 +154,7 @@ mod tests {
     use beacon_core::{AssetId, Frame, TrackId};
     use beacon_media::{MediaAsset, MediaKind};
     use beacon_project::ProjectSettings;
+    use beacon_timeline::TrackKind;
 
     fn editor_with_asset() -> (Editor, AssetId, TrackId, TrackId) {
         let mut project = Project::new("Editor", ProjectSettings::default()).expect("project");
@@ -280,6 +281,55 @@ mod tests {
     }
 
     #[test]
+    fn incompatible_media_and_track_kinds_are_rejected() {
+        let (mut editor, asset_id, _, audio_track) = editor_with_asset();
+        let error = editor
+            .execute(&add_clip(asset_id, audio_track))
+            .expect_err("video on audio track");
+        assert!(matches!(
+            error,
+            CommandError::IncompatibleTrack {
+                media: MediaKind::Video,
+                track: TrackKind::Audio,
+            }
+        ));
+        assert_eq!(editor.project().timeline().duration(), Frame::ZERO);
+    }
+
+    #[test]
+    fn moving_a_clip_to_an_incompatible_track_is_rejected() {
+        let (mut editor, asset_id, video_track, audio_track) = editor_with_asset();
+        let result = editor
+            .execute(&add_clip(asset_id, video_track))
+            .expect("add clip");
+        let EntityRef::Clip(clip_id) = result.created[0] else {
+            panic!("expected clip");
+        };
+        let error = editor
+            .execute(&Command::MoveClipToTrack {
+                from_track: video_track,
+                clip_id,
+                to_track: audio_track,
+                new_start: Frame::ZERO,
+            })
+            .expect_err("move to audio track");
+        assert!(matches!(
+            error,
+            CommandError::IncompatibleTrack {
+                media: MediaKind::Video,
+                track: TrackKind::Audio,
+            }
+        ));
+        assert!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, clip_id)
+                .is_some()
+        );
+    }
+
+    #[test]
     fn trim_beyond_source_is_rejected() {
         let (mut editor, asset_id, video_track, _) = editor_with_asset();
         let result = editor
@@ -292,14 +342,14 @@ mod tests {
             .execute(&Command::TrimClip {
                 track_id: video_track,
                 clip_id,
-                new_start: Frame::ZERO,
+                new_start: Frame::new(10),
                 new_end: Frame::new(400),
             })
             .expect_err("trim beyond source");
         assert!(matches!(
             error,
             CommandError::SourceRangeExceeded { requested, available }
-                if requested == Frame::new(400) && available == Frame::new(300)
+                if requested == Frame::new(390) && available == Frame::new(300)
         ));
         let clip = editor
             .project()
@@ -308,6 +358,36 @@ mod tests {
             .expect("clip");
         assert_eq!(clip.range().start(), Frame::new(10));
         assert_eq!(clip.range().duration(), Frame::new(100));
+    }
+
+    #[test]
+    fn trim_before_source_start_is_rejected() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let result = editor
+            .execute(&add_clip(asset_id, video_track))
+            .expect("add clip");
+        let EntityRef::Clip(clip_id) = result.created[0] else {
+            panic!("expected clip");
+        };
+        let error = editor
+            .execute(&Command::TrimClip {
+                track_id: video_track,
+                clip_id,
+                new_start: Frame::ZERO,
+                new_end: Frame::new(50),
+            })
+            .expect_err("trim before source");
+        assert!(matches!(
+            error,
+            CommandError::SourceRangeUnderflow { shortfall } if shortfall == Frame::new(10)
+        ));
+        let clip = editor
+            .project()
+            .timeline()
+            .clip(video_track, clip_id)
+            .expect("clip");
+        assert_eq!(clip.range().start(), Frame::new(10));
+        assert_eq!(clip.source_start(), Frame::ZERO);
     }
 
     #[test]

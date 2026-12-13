@@ -8,9 +8,14 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[features]
+default = ["ffmpeg-sidecar"]
+ffmpeg-sidecar = ["dep:serde_json"]
+
 [dependencies]
 beacon-core.workspace = true
 serde.workspace = true
+serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [lints]

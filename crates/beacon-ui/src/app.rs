@@ -1,9 +1,16 @@
 //! Main application shell and panels.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use beacon_command::{Command, Editor};
-use beacon_core::{ClipId, Frame, TimeRange, TrackId};
+use beacon_core::{AssetId, ClipId, Frame, TimeRange, TrackId};
 use beacon_effects::{EffectInstance, EffectRegistry, ParameterKind, ParameterValue};
-use beacon_media::{MediaAsset, MediaKind};
+use beacon_media::{
+    FfmpegSidecar, MediaAsset, MediaBackend, MediaEvent, MediaJob, MediaKind, MediaWorker,
+    WaveformPeaks,
+};
 use beacon_project::{Project, ProjectSettings};
 use beacon_render::{PreviewQuality, plan_frame};
 use beacon_timeline::TrackKind;
@@ -34,11 +41,20 @@ struct ClipData {
     effects: Vec<EffectInstance>,
 }
 
+struct PendingImport {
+    name: String,
+    path: PathBuf,
+}
+
 /// The Beacon desktop application.
 pub(crate) struct BeaconApp {
     editor: Editor,
     registry: EffectRegistry,
-    project_path: String,
+    project_path: Option<PathBuf>,
+    worker: Option<MediaWorker>,
+    pending_imports: HashMap<AssetId, PendingImport>,
+    thumbnails: HashMap<AssetId, egui::TextureHandle>,
+    waveforms: HashMap<AssetId, WaveformPeaks>,
     playhead: Frame,
     playing: bool,
     play_accumulator: f64,
@@ -53,16 +69,40 @@ pub(crate) struct BeaconApp {
 impl BeaconApp {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
+        let (worker, backend_error) = match FfmpegSidecar::discover() {
+            Ok(backend) => {
+                let backend: Arc<dyn MediaBackend> = Arc::new(backend);
+                (Some(MediaWorker::new(backend, 2, 32)), None)
+            },
+            Err(error) => (
+                None,
+                Some(format!(
+                    "Media backend unavailable: {error}. Install FFmpeg and restart Beacon."
+                )),
+            ),
+        };
+        Self::from_editor(Editor::new(demo::demo_project()), worker, backend_error)
+    }
+
+    fn from_editor(
+        editor: Editor,
+        worker: Option<MediaWorker>,
+        startup_error: Option<String>,
+    ) -> Self {
         Self {
-            editor: Editor::new(demo::demo_project()),
+            editor,
             registry: EffectRegistry::with_builtins(),
-            project_path: "beacon-project.json".to_owned(),
+            project_path: None,
+            worker,
+            pending_imports: HashMap::new(),
+            thumbnails: HashMap::new(),
+            waveforms: HashMap::new(),
             playhead: Frame::ZERO,
             playing: false,
             play_accumulator: 0.0,
             selected: None,
             status: "Ready. Select a clip or press Play.".to_owned(),
-            error: None,
+            error: startup_error,
             new_track_name: "Track".to_owned(),
             new_track_kind: TrackKind::Video,
             zoom_px_per_second: 80.0,
@@ -116,6 +156,8 @@ impl BeaconApp {
         match Project::new("Untitled", ProjectSettings::default()) {
             Ok(project) => {
                 self.editor.replace_project(project);
+                self.project_path = None;
+                self.clear_media_cache();
                 self.reset_view();
                 self.status = "Created a new project.".to_owned();
                 self.error = None;
@@ -124,36 +166,246 @@ impl BeaconApp {
         }
     }
 
+    fn clear_media_cache(&mut self) {
+        self.pending_imports.clear();
+        self.thumbnails.clear();
+        self.waveforms.clear();
+    }
+
     fn open_project(&mut self) {
-        let path = self.project_path.trim().to_owned();
-        if path.is_empty() {
-            self.error = Some("Enter a project path first.".to_owned());
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Beacon project", &["json"])
+            .pick_file()
+        else {
             return;
-        }
+        };
+        self.open_project_path(path);
+    }
+
+    fn open_project_path(&mut self, path: PathBuf) {
         match Project::load(&path) {
             Ok(project) => {
                 self.editor.replace_project(project);
+                self.clear_media_cache();
                 self.reset_view();
-                self.status = format!("Opened {path}");
+                self.status = format!("Opened {}", path.display());
+                self.project_path = Some(path);
+                self.error = None;
+                self.submit_cached_media_jobs();
+            },
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn submit_cached_media_jobs(&mut self) {
+        let assets = self
+            .editor
+            .project()
+            .media()
+            .iter()
+            .map(|asset| {
+                (
+                    asset.id(),
+                    asset.path().to_owned(),
+                    asset.kind(),
+                    asset.audio().is_some(),
+                )
+            })
+            .filter(|(_, path, _, _)| path.is_file())
+            .collect::<Vec<_>>();
+        for (asset_id, path, kind, has_audio) in assets {
+            self.submit_media_jobs(asset_id, path, kind, has_audio);
+        }
+    }
+
+    fn save_project(&mut self) {
+        let path = self
+            .project_path
+            .clone()
+            .or_else(|| self.choose_save_path());
+        if let Some(path) = path {
+            self.save_project_path(path);
+        }
+    }
+
+    fn save_project_as(&mut self) {
+        if let Some(path) = self.choose_save_path() {
+            self.save_project_path(path);
+        }
+    }
+
+    fn choose_save_path(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .add_filter("Beacon project", &["json"])
+            .set_file_name("beacon-project.json")
+            .save_file()
+    }
+
+    fn save_project_path(&mut self, path: PathBuf) {
+        match self.editor.project().save(&path) {
+            Ok(()) => {
+                self.editor.mark_saved();
+                self.status = format!("Saved {}", path.display());
+                self.project_path = Some(path);
                 self.error = None;
             },
             Err(error) => self.error = Some(error.to_string()),
         }
     }
 
-    fn save_project(&mut self) {
-        let path = self.project_path.trim().to_owned();
-        if path.is_empty() {
-            self.error = Some("Enter a project path first.".to_owned());
+    fn import_media(&mut self) {
+        if self.worker.is_none() {
+            self.error = Some(
+                "Media import requires FFmpeg. Install `ffmpeg` and `ffprobe`, then restart Beacon."
+                    .to_owned(),
+            );
             return;
         }
-        match self.editor.project().save(&path) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                "Media",
+                &[
+                    "mp4", "mov", "mkv", "webm", "avi", "m4v", "mp3", "wav", "flac", "aac", "ogg",
+                    "m4a", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff",
+                ],
+            )
+            .pick_file()
+        else {
+            return;
+        };
+        let asset_id = AssetId::new();
+        let name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("Imported media")
+            .to_owned();
+        self.pending_imports.insert(
+            asset_id,
+            PendingImport {
+                name,
+                path: path.clone(),
+            },
+        );
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        match worker.submit(MediaJob::Probe {
+            asset_id,
+            path: path.clone(),
+        }) {
             Ok(()) => {
-                self.editor.mark_saved();
-                self.status = format!("Saved {path}");
+                self.status = format!("Probing {}…", path.display());
                 self.error = None;
             },
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => {
+                self.pending_imports.remove(&asset_id);
+                self.error = Some(error.to_string());
+            },
+        }
+    }
+
+    fn submit_media_jobs(
+        &mut self,
+        asset_id: AssetId,
+        path: PathBuf,
+        kind: MediaKind,
+        has_audio: bool,
+    ) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        if kind.is_visual()
+            && let Err(error) = worker.submit(MediaJob::Thumbnail {
+                asset_id,
+                path: path.clone(),
+                at_seconds: 0.0,
+                max_width: 320,
+            })
+        {
+            self.error = Some(error.to_string());
+            return;
+        }
+        if has_audio
+            && let Err(error) = worker.submit(MediaJob::Waveform {
+                asset_id,
+                path,
+                buckets: 256,
+            })
+        {
+            self.error = Some(error.to_string());
+        }
+    }
+
+    fn poll_media_events(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        if let Some(worker) = &self.worker {
+            while let Some(event) = worker.try_recv() {
+                events.push(event);
+            }
+        }
+        for event in events {
+            self.handle_media_event(event, ctx);
+        }
+    }
+
+    fn handle_media_event(&mut self, event: MediaEvent, ctx: &egui::Context) {
+        match event {
+            MediaEvent::Probed { asset_id, result } => {
+                let Some(pending) = self.pending_imports.remove(&asset_id) else {
+                    return;
+                };
+                match result {
+                    Ok(info) => {
+                        let frame_rate = self.editor.project().settings().frame_rate();
+                        match info.to_asset(
+                            asset_id,
+                            pending.name,
+                            pending.path.clone(),
+                            frame_rate,
+                        ) {
+                            Ok(asset) => {
+                                let name = asset.name().to_owned();
+                                let kind = asset.kind();
+                                let has_audio = asset.audio().is_some();
+                                self.apply(Command::AddMediaAsset { asset });
+                                if self.error.is_none() {
+                                    self.submit_media_jobs(asset_id, pending.path, kind, has_audio);
+                                    self.status = format!("Imported {name}");
+                                }
+                            },
+                            Err(error) => self.error = Some(error.to_string()),
+                        }
+                    },
+                    Err(error) => {
+                        self.error = Some(format!(
+                            "Failed to probe {}: {error}",
+                            pending.path.display()
+                        ));
+                    },
+                }
+            },
+            MediaEvent::ThumbnailReady { asset_id, result } => match result {
+                Ok(thumbnail) => {
+                    let resolution = thumbnail.resolution();
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [resolution.width() as usize, resolution.height() as usize],
+                        thumbnail.rgba(),
+                    );
+                    let texture = ctx.load_texture(
+                        format!("beacon-thumbnail-{asset_id}"),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.thumbnails.insert(asset_id, texture);
+                },
+                Err(error) => self.error = Some(format!("Thumbnail failed: {error}")),
+            },
+            MediaEvent::WaveformReady { asset_id, result } => match result {
+                Ok(waveform) => {
+                    self.waveforms.insert(asset_id, waveform);
+                },
+                Err(error) => self.error = Some(format!("Waveform failed: {error}")),
+            },
         }
     }
 
@@ -268,6 +520,9 @@ impl BeaconApp {
             if ui.button("Save").clicked() {
                 self.save_project();
             }
+            if ui.button("Save as").clicked() {
+                self.save_project_as();
+            }
             ui.separator();
             let can_undo = self.editor.can_undo();
             let can_redo = self.editor.can_redo();
@@ -301,8 +556,11 @@ impl BeaconApp {
                     .size(13.0),
             );
             ui.separator();
-            ui.label(RichText::new("Project file").color(TEXT_DIM));
-            ui.add(egui::TextEdit::singleline(&mut self.project_path).desired_width(220.0));
+            let project_label = self.project_path.as_ref().map_or_else(
+                || "unsaved project".to_owned(),
+                |path| path.display().to_string(),
+            );
+            ui.label(RichText::new(project_label).small().color(TEXT_DIM));
             if self.editor.is_dirty() {
                 ui.colored_label(Color32::from_rgb(232, 182, 86), "● unsaved");
             }
@@ -320,6 +578,10 @@ impl BeaconApp {
             .color(TEXT_DIM),
         );
         ui.separator();
+        if ui.button("Import media…").clicked() {
+            self.import_media();
+        }
+        ui.separator();
 
         let assets = self
             .editor
@@ -335,11 +597,19 @@ impl BeaconApp {
             .max_height(320.0)
             .show(ui, |ui| {
                 for asset in assets {
+                    let thumbnail = self.thumbnails.get(&asset.id()).cloned();
+                    let waveform = self.waveforms.get(&asset.id()).cloned();
                     ui.group(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(asset.kind().label()).strong().color(ACCENT));
                             ui.label(asset.name());
                         });
+                        if let Some(texture) = &thumbnail {
+                            ui.add(egui::Image::new((texture.id(), vec2(160.0, 90.0))));
+                        }
+                        if let Some(waveform) = &waveform {
+                            paint_waveform(ui, waveform.peaks());
+                        }
                         ui.label(
                             RichText::new(asset.path().display().to_string())
                                 .small()
@@ -349,8 +619,22 @@ impl BeaconApp {
                             || "duration unknown".to_owned(),
                             |value| format!("{} frames", value.get()),
                         );
+                        let details = match (asset.resolution(), asset.source_frame_rate()) {
+                            (Some(resolution), Some(rate)) => format!(
+                                "{}×{} · {:.3} fps · {duration}",
+                                resolution.width(),
+                                resolution.height(),
+                                rate.fps()
+                            ),
+                            (Some(resolution), None) => format!(
+                                "{}×{} · {duration}",
+                                resolution.width(),
+                                resolution.height()
+                            ),
+                            _ => duration,
+                        };
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(duration).small().color(TEXT_DIM));
+                            ui.label(RichText::new(details).small().color(TEXT_DIM));
                             if ui.small_button("Add to timeline").clicked() {
                                 self.add_asset_to_timeline(&asset);
                             }
@@ -592,22 +876,35 @@ impl BeaconApp {
 
         let plan = plan_frame(project, self.playhead);
         let quality = PreviewQuality::Half;
-        let headline = if plan.is_empty() {
-            "No media at the playhead".to_owned()
+        let preview_texture = plan
+            .video_layers
+            .last()
+            .and_then(|layer| self.thumbnails.get(&layer.asset_id));
+        if let Some(texture) = preview_texture {
+            painter.image(
+                texture.id(),
+                video_rect,
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
         } else {
-            format!(
-                "{} video layer(s) · {} audio layer(s)",
-                plan.video_layers.len(),
-                plan.audio_layers.len()
-            )
-        };
-        painter.text(
-            video_rect.center(),
-            Align2::CENTER_CENTER,
-            headline,
-            FontId::proportional(20.0),
-            Color32::from_rgb(176, 184, 198),
-        );
+            let headline = if plan.is_empty() {
+                "No media at the playhead".to_owned()
+            } else {
+                format!(
+                    "{} video layer(s) · {} audio layer(s)",
+                    plan.video_layers.len(),
+                    plan.audio_layers.len()
+                )
+            };
+            painter.text(
+                video_rect.center(),
+                Align2::CENTER_CENTER,
+                headline,
+                FontId::proportional(20.0),
+                Color32::from_rgb(176, 184, 198),
+            );
+        }
         painter.text(
             video_rect.center() + vec2(0.0, 30.0),
             Align2::CENTER_CENTER,
@@ -724,9 +1021,36 @@ impl BeaconApp {
     }
 }
 
+fn paint_waveform(ui: &mut egui::Ui, peaks: &[f32]) {
+    let width = ui.available_width().clamp(80.0, 220.0);
+    let (response, painter) = ui.allocate_painter(vec2(width, 28.0), Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(20, 24, 30));
+    if peaks.is_empty() {
+        return;
+    }
+    let step = rect.width() / peaks.len() as f32;
+    for (index, peak) in peaks.iter().enumerate() {
+        let x = rect.left() + step * (index as f32 + 0.5);
+        let height = (peak.clamp(0.0, 1.0) * rect.height() * 0.45).max(0.5);
+        painter.line_segment(
+            [
+                egui::pos2(x, rect.center().y - height),
+                egui::pos2(x, rect.center().y + height),
+            ],
+            Stroke::new(1.0, ACCENT),
+        );
+    }
+}
+
 impl eframe::App for BeaconApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.advance_playback(ui.ctx());
+        self.poll_media_events(ui.ctx());
+        if self.worker.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+        }
 
         egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
         egui::Panel::left("media_panel")
@@ -748,5 +1072,87 @@ impl eframe::App for BeaconApp {
             .min_size(180.0)
             .show(ui, |ui| self.timeline_panel(ui));
         egui::CentralPanel::default().show(ui, |ui| self.preview_panel(ui));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_app() -> BeaconApp {
+        BeaconApp::from_editor(Editor::new(demo::demo_project()), None, None)
+    }
+
+    #[test]
+    fn command_dispatch_updates_project_and_status() {
+        let mut app = test_app();
+        app.apply(Command::RenameProject {
+            name: "Test project".to_owned(),
+        });
+        assert_eq!(app.editor.project().name(), "Test project");
+        assert!(app.error.is_none());
+        assert!(app.editor.can_undo());
+    }
+
+    #[test]
+    fn failed_command_sets_error_without_mutating_project() {
+        let mut app = test_app();
+        let before = app.editor.project().timeline().duration();
+        let track = app.editor.project().timeline().tracks()[0].id();
+        app.apply(Command::AddClip {
+            track_id: track,
+            asset_id: AssetId::new(),
+            name: "missing".to_owned(),
+            start: Frame::ZERO,
+            duration: Frame::new(10),
+            source_start: Frame::ZERO,
+        });
+        assert!(app.error.is_some());
+        assert_eq!(app.editor.project().timeline().duration(), before);
+    }
+
+    #[test]
+    fn adding_an_asset_uses_a_compatible_video_track() {
+        let mut app = test_app();
+        let asset = MediaAsset::new(
+            AssetId::new(),
+            "imported.mp4",
+            "media/imported.mp4",
+            MediaKind::Video,
+        )
+        .expect("asset")
+        .with_duration(Frame::new(120));
+        app.apply(Command::AddMediaAsset {
+            asset: asset.clone(),
+        });
+        app.add_asset_to_timeline(&asset);
+
+        let track = app
+            .editor
+            .project()
+            .timeline()
+            .tracks()
+            .iter()
+            .find(|track| track.kind() == TrackKind::Video)
+            .expect("video track");
+        let clip = track.clips().last().expect("added clip");
+        assert_eq!(clip.asset_id(), asset.id());
+        assert_eq!(clip.range().duration(), Frame::new(120));
+    }
+
+    #[test]
+    fn selection_is_cleared_when_the_clip_is_removed() {
+        let mut app = test_app();
+        let track = app.editor.project().timeline().tracks()[0].clone();
+        let clip = track.clips()[0].clone();
+        app.selected = Some(Selection {
+            track_id: track.id(),
+            clip_id: clip.id(),
+        });
+        app.apply(Command::RemoveClip {
+            track_id: track.id(),
+            clip_id: clip.id(),
+        });
+        assert!(app.selected.is_none());
     }
 }

@@ -100,10 +100,22 @@ resampling, and clock synchronization are future backend responsibilities.
 
 ## Media boundary
 
-`beacon-media` stores asset metadata and defines the `MediaProbe` trait. The
-concrete decoder is intentionally not chosen yet. This lets Beacon evaluate
-FFmpeg bindings, platform codecs, and pure-Rust decoders without changing the
-project format or command layer.
+`beacon-media` owns asset metadata, the media library, and backend-neutral
+traits: `MediaProbe`, `MediaBackend`, `VideoDecoder`, and `AudioDecoder`. It also
+provides a bounded worker that executes probe, thumbnail, and waveform jobs and
+returns typed events to the caller.
+
+The default backend is the FFmpeg sidecar (`FfmpegSidecar`). It shells out to
+`ffmpeg` and `ffprobe`, so Beacon builds without FFmpeg development headers and
+keeps unsafe FFI out of the crate graph. The sidecar is intended for ingestion,
+not real-time playback; a future FFmpeg bindings backend will implement the same
+traits for playback and frame-accurate decoding. See
+[ADR 0008](../adr/0008-media-backend.md).
+
+Media paths are stored as provided by the caller. The UI currently stores the
+absolute path chosen in the file dialog; resolving and rewriting paths relative
+to the project file is planned. The document never stores decoded frames or
+backend-specific handles.
 
 ## Export boundary
 
@@ -113,8 +125,8 @@ the current crate does not claim to encode media.
 
 ## Threading and performance
 
-The initial foundation is single-threaded at the application layer. Future work
-will follow these rules:
+The application layer owns the project document on the UI thread. Media work
+already runs through a bounded worker, and future work will follow these rules:
 
 - The project document remains owned by one thread or actor.
 - Media decoding, rendering, and encoding run on worker threads and communicate
@@ -122,5 +134,5 @@ will follow these rules:
 - UI never blocks on media I/O or export.
 - Shared immutable snapshots are preferred over shared mutable state.
 
-See [ADR 0002](adr/0002-workspace-boundaries.md) for the boundary rationale and
+See [ADR 0002](../adr/0002-workspace-boundaries.md) for the boundary rationale and
 [workspace.md](workspace.md) for crate-level details.

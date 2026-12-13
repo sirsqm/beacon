@@ -1,6 +1,6 @@
 # ADR 0006: Media pipeline selection deferred
 
-- Status: Accepted
+- Status: Partially superseded by ADR 0008 (ingestion backend selected; playback backend remains deferred)
 - Date: 2026-12-13
 
 ## Context

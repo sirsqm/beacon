@@ -29,8 +29,11 @@ sample processing belong to render/audio backends.
 
 ### `beacon-media`
 
-`MediaAsset` metadata, `MediaLibrary`, `MediaKind`, audio properties, and the
-`MediaProbe` trait. No decoder is included yet.
+`MediaAsset` metadata, `MediaLibrary`, `MediaKind`, audio properties, probe and
+decoder traits, the bounded `MediaWorker`, and the default `FfmpegSidecar`
+backend. The sidecar covers probing, thumbnails, waveform peaks, and
+non-real-time decode. Real-time playback will use a bindings backend behind the
+same traits.
 
 ### `beacon-audio`
 

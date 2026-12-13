@@ -11,7 +11,8 @@ Each crate contains focused unit tests next to the code:
 
 - `beacon-core`: frame-rate validation, half-open ranges, timecode, conversions.
 - `beacon-effects`: registry uniqueness, parameter defaults and validation.
-- `beacon-media`: library identity and removal rules.
+- `beacon-media`: library identity and removal rules, metadata validation,
+  FFmpeg JSON parsing, and sidecar integration tests with generated fixtures.
 - `beacon-audio`: interleaved buffer validation, gain, mixing.
 - `beacon-timeline`: overlap rejection, move/split/trim, locks, validation.
 - `beacon-project`: JSON round trips, schema rejection, save/load.
@@ -26,11 +27,16 @@ Cross-crate tests live in `tests/` and exercise realistic flows: build a project
 apply commands through the editor, plan a frame, snapshot it, serialize it, and
 reload it.
 
+`beacon-media/tests/ffmpeg_backend.rs` generates short fixtures with FFmpeg and
+covers probing, thumbnail RGBA output, waveform peaks, corrupt input, asset
+construction, and background worker execution. The tests skip with an
+explanatory message when `ffmpeg` or `ffprobe` is unavailable.
+
 ### UI tests
 
-The UI is currently a thin shell. Its logic is kept in testable model crates.
-Widget-level snapshot tests are not part of the foundation; they will be added
-when the UI stabilizes.
+Widget-level snapshot tests are not part of the foundation. UI state transitions
+that do not need a display are tested directly, including command dispatch,
+failed-command atomicity, track compatibility, and selection cleanup.
 
 ## Running
 
@@ -62,4 +68,5 @@ cargo test -p beacon-timeline
 
 GitHub Actions runs formatting, Clippy, tests, and documentation on Ubuntu and
 Windows. Windows is the primary release target; Linux catches portability issues.
-Dependencies are cached with `Swatinem/rust-cache`.
+Both jobs install FFmpeg so the media integration tests run. Dependencies are
+cached with `Swatinem/rust-cache`.

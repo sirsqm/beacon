@@ -18,6 +18,7 @@ beacon-project.workspace = true
 beacon-render.workspace = true
 beacon-timeline.workspace = true
 eframe.workspace = true
+rfd.workspace = true
 
 [lints]
 workspace = true
