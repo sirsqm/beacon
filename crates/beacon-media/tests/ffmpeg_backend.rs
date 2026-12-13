@@ -7,9 +7,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use beacon_core::{AssetId, FrameRate, Resolution};
+use beacon_core::{AssetId, Frame, FrameRate, Resolution};
 use beacon_media::{
     FfmpegSidecar, MediaBackend, MediaEvent, MediaJob, MediaKind, MediaProbe, MediaWorker,
+    PreviewFrameRequest,
 };
 
 struct Fixture {
@@ -208,4 +209,47 @@ fn worker_probes_in_the_background() {
     }
     let result = probed.expect("worker result").expect("probe result");
     assert_eq!(result.kind, MediaKind::Video);
+}
+
+#[test]
+fn worker_decodes_preview_frames() {
+    let Some(backend) = backend() else {
+        return;
+    };
+    let Some(fixture) = fixture() else {
+        eprintln!("skipping FFmpeg test: fixture generation failed");
+        return;
+    };
+    let backend: Arc<dyn MediaBackend> = Arc::new(backend);
+    let worker = MediaWorker::new(backend, 1, 4);
+    let request = PreviewFrameRequest {
+        asset_id: AssetId::new(),
+        source_frame: Frame::new(15),
+        max_width: 64,
+    };
+    worker
+        .submit(MediaJob::PreviewFrame {
+            request,
+            path: fixture.path.clone(),
+            at_seconds: 0.5,
+        })
+        .expect("submit preview frame");
+
+    let mut decoded = None;
+    for _ in 0..100 {
+        match worker.try_recv() {
+            Some(MediaEvent::PreviewFrameReady {
+                request: ready,
+                result,
+            }) if ready == request => {
+                decoded = Some(result);
+                break;
+            },
+            Some(_) => {},
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    let thumbnail = decoded.expect("preview result").expect("preview frame");
+    assert_eq!(thumbnail.resolution().width(), 64);
+    assert_eq!(thumbnail.rgba().len(), 64 * 36 * 4);
 }

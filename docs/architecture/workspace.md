@@ -9,9 +9,12 @@ responsibility, and declares its dependencies explicitly.
 2. Domain crates never depend on `beacon-ui` or `beacon-app`.
 3. `beacon-command` may depend on domain crates; domain crates never depend on
    `beacon-command`.
-4. `beacon-ai` depends on `beacon-command` and exposes serialization only.
-5. `beacon-ui` may depend on domain, command, and AI crates.
-6. No cycles are permitted.
+4. `beacon-ai` depends on `beacon-command` and exposes serialization and tool
+   dispatch without depending on a UI.
+5. `beacon-mcp` depends on `beacon-ai`, `beacon-command`, and `beacon-project`;
+   it never depends on `beacon-ui` or `beacon-app`.
+6. `beacon-ui` may depend on domain, command, and AI crates.
+7. No cycles are permitted.
 
 ## Crates
 
@@ -31,9 +34,9 @@ sample processing belong to render/audio backends.
 
 `MediaAsset` metadata, `MediaLibrary`, `MediaKind`, audio properties, probe and
 decoder traits, the bounded `MediaWorker`, and the default `FfmpegSidecar`
-backend. The sidecar covers probing, thumbnails, waveform peaks, and
-non-real-time decode. Real-time playback will use a bindings backend behind the
-same traits.
+backend. The sidecar covers probing, thumbnails, preview frames, waveform peaks,
+and non-real-time decode. Real-time playback will use a bindings backend behind
+the same traits.
 
 ### `beacon-audio`
 
@@ -49,7 +52,9 @@ integrity check.
 ### `beacon-project`
 
 `Project`, `ProjectSettings`, versioned JSON serialization, media library
-ownership, and project-level validation.
+ownership, and project-level validation. Saving rewrites media paths inside the
+project directory as relative paths; loading resolves them against the project
+file.
 
 ### `beacon-render`
 
@@ -64,7 +69,7 @@ the `FrameRenderer` trait. `plan_frame` is pure and testable.
 ### `beacon-command`
 
 `Command` enum, `CommandResult`, `CommandError`, and `Editor` with snapshot-based
-undo/redo. This is the only supported project mutation path.
+undo/redo. This is the only supported editing mutation path.
 
 ### `beacon-ai`
 
@@ -72,15 +77,23 @@ MCP protocol constants, `ToolDescriptor`, `ToolResponse`, `tool_catalog`,
 `server_manifest`, `project_snapshot`, and `execute_tool`. It translates JSON
 tool calls into commands.
 
+### `beacon-mcp`
+
+Standalone MCP stdio server. It owns one `Editor` session, negotiates a protocol
+revision, advertises the `beacon-ai` catalog, and executes tool calls. It has no
+UI, network listener, or shell access.
+
 ### `beacon-ui`
 
 Native desktop shell built on `eframe`/`egui`. Panels: toolbar, media bin,
-preview, inspector, timeline, status bar. The timeline is painted directly and
-dispatches `TimelineAction`s back to the app.
+preview, inspector, timeline, status bar. The preview requests decoded frames
+from the media worker and keeps a bounded texture cache. The timeline is painted
+directly and dispatches `TimelineAction`s back to the app.
 
 ### `beacon-app`
 
-Binary entry point, tracing initialization, and window startup.
+Binary entry point, tracing initialization, and window startup. The package is
+`beacon-app` and the installed binary is `beacon`.
 
 ## Adding a crate
 

@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use beacon_core::{FrameRate, Resolution, SampleRate};
 use beacon_media::{MediaAsset, MediaError, MediaLibrary};
@@ -39,7 +39,7 @@ pub enum ProjectError {
     #[error("project I/O error for {path}: {source}")]
     Io {
         /// Path that failed.
-        path: std::path::PathBuf,
+        path: PathBuf,
         /// Underlying I/O error.
         source: std::io::Error,
     },
@@ -116,6 +116,24 @@ impl Default for ProjectSettings {
     }
 }
 
+/// Resolves a path against the current working directory when it is relative.
+fn absolute_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::env::current_dir()
+        .map(|current| current.join(path))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Returns the directory that owns a project file.
+fn project_directory(project_path: &Path) -> PathBuf {
+    match project_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => absolute_path(parent),
+        _ => absolute_path(Path::new("")),
+    }
+}
+
 /// A Beacon project document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -160,6 +178,12 @@ impl Project {
             timeline: Timeline::new(),
             media: MediaLibrary::new(),
         })
+    }
+
+    /// Returns the project schema version.
+    #[must_use]
+    pub const fn schema_version(&self) -> u32 {
+        self.schema_version
     }
 
     /// Returns the project name.
@@ -260,6 +284,11 @@ impl Project {
     }
 
     /// Saves the project to a JSON file.
+    ///
+    /// Media paths inside the project directory are written relative to the
+    /// project file so the project and its media can be moved together. Media
+    /// outside the project directory keeps its absolute path. The in-memory
+    /// project is not modified.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), ProjectError> {
         let path = path.as_ref();
         if let Some(parent) = path.parent()
@@ -270,7 +299,9 @@ impl Project {
                 source,
             })?;
         }
-        let json = self.to_json()?;
+        let mut portable = self.clone();
+        portable.rebase_media_paths(&project_directory(path), true);
+        let json = portable.to_json()?;
         fs::write(path, json).map_err(|source| ProjectError::Io {
             path: path.to_path_buf(),
             source,
@@ -278,13 +309,39 @@ impl Project {
     }
 
     /// Loads a project from a JSON file.
+    ///
+    /// Relative media paths are resolved against the project file's directory.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ProjectError> {
         let path = path.as_ref();
         let json = fs::read_to_string(path).map_err(|source| ProjectError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-        Self::from_json(&json)
+        let mut project = Self::from_json(&json)?;
+        project.rebase_media_paths(&project_directory(path), false);
+        Ok(project)
+    }
+
+    fn rebase_media_paths(&mut self, project_dir: &Path, to_relative: bool) {
+        for asset in self.media.iter_mut() {
+            if to_relative {
+                if asset.path().is_relative() {
+                    continue;
+                }
+                let relative = asset
+                    .path()
+                    .strip_prefix(project_dir)
+                    .ok()
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .map(Path::to_path_buf);
+                if let Some(relative) = relative {
+                    asset.set_path(relative);
+                }
+            } else if asset.path().is_relative() {
+                let resolved = project_dir.join(asset.path());
+                asset.set_path(resolved);
+            }
+        }
     }
 }
 
@@ -369,5 +426,77 @@ mod tests {
         let loaded = Project::load(&path).expect("load");
         assert_eq!(project, loaded);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_writes_relative_media_paths_and_load_resolves_them() {
+        let dir = std::env::temp_dir().join(format!("beacon-test-{}", uuid::Uuid::new_v4()));
+        let media_path = dir.join("media").join("clip.mp4");
+        fs::create_dir_all(media_path.parent().expect("media parent")).expect("media directory");
+        fs::write(&media_path, b"placeholder").expect("media placeholder");
+        let project_path = dir.join("project.json");
+
+        let mut project = project();
+        let asset =
+            MediaAsset::new(AssetId::new(), "clip", &media_path, MediaKind::Video).expect("asset");
+        let asset_id = asset.id();
+        project.add_asset(asset).expect("asset");
+        project.save(&project_path).expect("save");
+
+        let stored: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&project_path).expect("read project"))
+                .expect("parse project");
+        let expected = Path::new("media").join("clip.mp4");
+        let expected = expected.to_string_lossy();
+        assert_eq!(
+            stored["media"]["assets"][0]["path"].as_str(),
+            Some(expected.as_ref())
+        );
+        assert_eq!(
+            project.media().get(asset_id).expect("asset").path(),
+            media_path
+        );
+
+        let loaded = Project::load(&project_path).expect("load");
+        assert_eq!(
+            loaded.media().get(asset_id).expect("asset").path(),
+            media_path
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_preserves_media_paths_outside_the_project_directory() {
+        let project_dir =
+            std::env::temp_dir().join(format!("beacon-project-{}", uuid::Uuid::new_v4()));
+        let media_dir = std::env::temp_dir().join(format!("beacon-media-{}", uuid::Uuid::new_v4()));
+        let media_path = media_dir.join("clip.mp4");
+        fs::create_dir_all(&media_dir).expect("media directory");
+        fs::write(&media_path, b"placeholder").expect("media placeholder");
+        let project_path = project_dir.join("project.json");
+
+        let mut project = project();
+        let asset = MediaAsset::new(AssetId::new(), "external", &media_path, MediaKind::Video)
+            .expect("asset");
+        let asset_id = asset.id();
+        project.add_asset(asset).expect("asset");
+        project.save(&project_path).expect("save");
+
+        let stored: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&project_path).expect("read project"))
+                .expect("parse project");
+        let expected = media_path.to_string_lossy();
+        assert_eq!(
+            stored["media"]["assets"][0]["path"].as_str(),
+            Some(expected.as_ref())
+        );
+
+        let loaded = Project::load(&project_path).expect("load");
+        assert_eq!(
+            loaded.media().get(asset_id).expect("asset").path(),
+            media_path
+        );
+        let _ = fs::remove_dir_all(project_dir);
+        let _ = fs::remove_dir_all(media_dir);
     }
 }

@@ -77,7 +77,7 @@ default.
 The backend is responsible for:
 
 - probing with `ffprobe -print_format json`;
-- decoding thumbnails with `ffmpeg` to raw RGBA;
+- decoding thumbnails and preview frames with `ffmpeg` to raw RGBA;
 - extracting waveform peaks from mono `f32le` audio, streamed in fixed-size
   chunks so long files do not load their full audio into memory;
 - opening sidecar-backed video and audio decoders for non-real-time use.

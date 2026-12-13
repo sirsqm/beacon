@@ -15,11 +15,15 @@ Each crate contains focused unit tests next to the code:
   FFmpeg JSON parsing, and sidecar integration tests with generated fixtures.
 - `beacon-audio`: interleaved buffer validation, gain, mixing.
 - `beacon-timeline`: overlap rejection, move/split/trim, locks, validation.
-- `beacon-project`: JSON round trips, schema rejection, save/load.
+- `beacon-project`: JSON round trips, schema rejection, save/load, relative
+  media path rewriting and resolution.
 - `beacon-render`: source-frame mapping, mute/disable filtering, preview scale.
 - `beacon-export`: preset compatibility, job state transitions.
 - `beacon-command`: command serialization, undo/redo, atomic failures.
-- `beacon-ai`: catalog shape, snapshots, tool dispatch, invalid arguments.
+- `beacon-ai`: catalog shape, snapshots, tool dispatch, invalid arguments,
+  project open/save tools.
+- `beacon-mcp`: JSON-RPC parsing, protocol negotiation, tool listing and calls,
+  notifications, and project open/save over the server API.
 
 ### Integration tests
 
@@ -28,15 +32,16 @@ apply commands through the editor, plan a frame, snapshot it, serialize it, and
 reload it.
 
 `beacon-media/tests/ffmpeg_backend.rs` generates short fixtures with FFmpeg and
-covers probing, thumbnail RGBA output, waveform peaks, corrupt input, asset
-construction, and background worker execution. The tests skip with an
-explanatory message when `ffmpeg` or `ffprobe` is unavailable.
+covers probing, thumbnail RGBA output, preview-frame worker events, waveform
+peaks, corrupt input, asset construction, and background worker execution. The
+tests skip with an explanatory message when `ffmpeg` or `ffprobe` is unavailable.
 
 ### UI tests
 
 Widget-level snapshot tests are not part of the foundation. UI state transitions
 that do not need a display are tested directly, including command dispatch,
-failed-command atomicity, track compatibility, and selection cleanup.
+failed-command atomicity, track compatibility, selection cleanup, and preview
+cache eviction.
 
 ## Running
 

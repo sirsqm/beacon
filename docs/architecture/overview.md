@@ -8,7 +8,7 @@ replaceable boundaries for UI, media I/O, rendering, audio, and export.
 - Keep project data and editing rules independent of the UI toolkit.
 - Make every edit explicit, validated, serializable, and undoable.
 - Allow media, render, audio, and export backends to evolve independently.
-- Support future AI agents through a stable command and MCP tool surface.
+- Support AI agents through a stable command and MCP tool surface.
 - Prefer frame-accurate integer time and typed identifiers over ad-hoc values.
 
 ## Layering
@@ -20,6 +20,7 @@ flowchart TB
         APP[beacon-app]
     end
     subgraph Automation
+        MCP[beacon-mcp]
         AI[beacon-ai]
         CMD[beacon-command]
     end
@@ -39,6 +40,7 @@ flowchart TB
     APP --> UI
     UI --> CMD
     UI --> AI
+    MCP --> AI
     AI --> CMD
     CMD --> PROJECT
     PROJECT --> TIMELINE
@@ -54,9 +56,10 @@ flowchart TB
 ```
 
 Dependencies point inward. `beacon-core` has no knowledge of editing, media, or
-UI. `beacon-project` owns the document. `beacon-command` is the only mutation
-path. `beacon-ui` renders state and dispatches commands; it does not own a second
-copy of editing logic.
+UI. `beacon-project` owns the document. `beacon-command` is the only supported
+editing mutation path; project open and save replace or persist the document.
+`beacon-ui` renders state and dispatches commands; it does not own a second copy
+of editing logic.
 
 ## Editing flow
 
@@ -102,8 +105,8 @@ resampling, and clock synchronization are future backend responsibilities.
 
 `beacon-media` owns asset metadata, the media library, and backend-neutral
 traits: `MediaProbe`, `MediaBackend`, `VideoDecoder`, and `AudioDecoder`. It also
-provides a bounded worker that executes probe, thumbnail, and waveform jobs and
-returns typed events to the caller.
+provides a bounded worker that executes probe, thumbnail, preview-frame, and
+waveform jobs and returns typed events to the caller.
 
 The default backend is the FFmpeg sidecar (`FfmpegSidecar`). It shells out to
 `ffmpeg` and `ffprobe`, so Beacon builds without FFmpeg development headers and
@@ -112,10 +115,14 @@ not real-time playback; a future FFmpeg bindings backend will implement the same
 traits for playback and frame-accurate decoding. See
 [ADR 0008](../adr/0008-media-backend.md).
 
-Media paths are stored as provided by the caller. The UI currently stores the
-absolute path chosen in the file dialog; resolving and rewriting paths relative
-to the project file is planned. The document never stores decoded frames or
-backend-specific handles.
+The desktop preview requests decoded frames at the paused playhead and keeps a
+bounded texture cache. While playback runs it reuses cached frames or falls back
+to the asset thumbnail; real-time compositing is Phase 2 work.
+
+Media paths inside the project directory are saved relative to the project file
+and resolved against it on load. Media outside the project directory keeps an
+absolute path. The document never stores decoded frames or backend-specific
+handles.
 
 ## Export boundary
 

@@ -72,6 +72,17 @@ versioned and validated on load.
 }
 ```
 
+## Media path resolution
+
+`Project::save` writes a portable copy of the document. A media path inside the
+project file's directory is stored relative to that directory; a path outside it
+keeps its absolute form. `Project::load` resolves relative paths against the
+project file's directory. The in-memory project keeps the paths it was given, so
+saving does not mutate the active session.
+
+This lets a project and its `media/` directory move together without editing the
+JSON, while still supporting shared media elsewhere on disk.
+
 ## Invariants
 
 - Project and track names are non-empty after trimming.

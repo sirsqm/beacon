@@ -481,6 +481,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "beacon-mcp"
+version = "0.1.0"
+dependencies = [
+ "beacon-ai",
+ "beacon-command",
+ "beacon-core",
+ "beacon-media",
+ "beacon-project",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "beacon-media"
 version = "0.1.0"
 dependencies = [

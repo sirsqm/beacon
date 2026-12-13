@@ -16,19 +16,19 @@ repository buildable, tested, and documented.
 Exit criteria: `cargo test`, `cargo clippy -D warnings`, and the desktop shell
 run on Windows and Linux.
 
-## Phase 1 — Real media ingestion (current)
+## Phase 1 — Real media ingestion (complete)
 
 - [x] Select the ingestion backend in an ADR (FFmpeg sidecar; see ADR 0008).
 - [x] Implement probing for common video, audio, and image formats.
 - [x] Generate thumbnails and waveform peaks in a bounded worker.
 - [x] Support imported files in the media bin alongside the demo project.
 - [x] Add explicit, tested error handling for corrupt or unsupported media.
-- [ ] Add a frame cache and preview frame pipeline on top of the decoder traits.
-- [ ] Persist and resolve media paths relative to the project file.
+- [x] Add a frame cache and preview frame pipeline on top of the decoder traits.
+- [x] Persist and resolve media paths relative to the project file.
 
 Exit criteria: import a real file, see its metadata, thumbnail, and waveform, and
-place it on the timeline without blocking the UI. This is met for the ingestion
-slice; the frame cache is the remaining Phase 1 work.
+place it on the timeline without blocking the UI. The preview panel decodes
+frames at the paused playhead and caches them; real-time playback remains Phase 2.
 
 ## Phase 2 — Preview rendering and playback
 
@@ -68,12 +68,13 @@ Exit criteria: smooth preview of a multi-clip timeline with synchronized audio.
 
 ## Phase 6 — AI and MCP
 
-- Ship a standalone MCP server binary over stdio and/or local transport.
-- Expose read-only resources and the command tools.
-- Add operation grouping and human approval flows.
-- Add subtitle generation, rough-cut assistance, and media organisation as
+- [x] Ship a standalone MCP server binary over stdio (see ADR 0009).
+- [x] Expose the command tools and project open/save tools.
+- [ ] Expose read-only resources for project inspection.
+- [ ] Add operation grouping and human approval flows.
+- [ ] Add subtitle generation, rough-cut assistance, and media organisation as
   optional services, not core dependencies.
-- Keep the editor fully functional offline and without AI.
+- [x] Keep the editor fully functional offline and without AI.
 
 ## Continuous work
 

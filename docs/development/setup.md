@@ -91,6 +91,23 @@ cargo build --release -p beacon-app
 The binary is `target/release/beacon` on Linux and
 `target\release\beacon.exe` on Windows.
 
+## MCP server
+
+Build the headless automation server:
+
+```bash
+cargo build -p beacon-mcp
+```
+
+Run it with a project file:
+
+```bash
+cargo run -p beacon-mcp -- path/to/project.json
+```
+
+or set `BEACON_PROJECT`. See [MCP server](../architecture/mcp-server.md) for
+client configuration and the protocol surface.
+
 ## Quality commands
 
 ```bash

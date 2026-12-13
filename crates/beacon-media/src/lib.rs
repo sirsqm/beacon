@@ -22,7 +22,7 @@ pub use error::MediaError;
 pub use ffmpeg::FfmpegSidecar;
 pub use media::{AudioProperties, MediaAsset, MediaInfo, MediaKind, MediaLibrary};
 pub use probe::{MediaBackend, MediaProbe};
-pub use worker::{MediaEvent, MediaJob, MediaWorker};
+pub use worker::{MediaEvent, MediaJob, MediaWorker, PreviewFrameRequest};
 
 #[cfg(test)]
 mod tests {

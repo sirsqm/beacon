@@ -12,9 +12,10 @@ rendering, export, and automation can evolve independently.
 
 The project is in an **early foundation phase**. The repository contains the
 workspace architecture, a command-driven editing model, a working desktop shell
-with an interactive timeline, real media ingestion through FFmpeg, and the test
-and CI infrastructure needed to grow safely. Preview compositing, real-time
-playback, audio output, and export are not implemented yet.
+with an interactive timeline, real media ingestion through FFmpeg, decoded
+preview frames, portable project files, and a standalone MCP server. The test and
+CI infrastructure is in place to grow safely. Real-time playback, audio output,
+GPU compositing, and export encoding are not implemented yet.
 
 ## Philosophy
 
@@ -30,32 +31,37 @@ playback, audio output, and export are not implemented yet.
 
 - A Cargo workspace with explicit crate boundaries and a dependency-safe graph.
 - Frame-accurate time, typed identifiers, and validated timeline edits.
-- Project documents with versioned JSON serialization and round-trip tests.
+- Project documents with versioned JSON serialization, round-trip tests, and
+  media paths that stay portable when media lives under the project directory.
 - A structured command layer with validation, structured results, and undo/redo.
-- An MCP-ready tool catalog and JSON command bridge.
+- An MCP-ready tool catalog, JSON command bridge, and standalone `beacon-mcp`
+  stdio server with project open/save tools.
 - Real media import through an FFmpeg sidecar: probing, metadata, thumbnails,
-  waveform peaks, and background worker execution.
+  waveform peaks, decoded preview frames, and background worker execution.
 - Native open/save/import file dialogs.
 - A native desktop shell built with `eframe`/`egui` and `wgpu`:
-  media bin with thumbnails and waveforms, preview plan, inspector, effect
-  controls, and an interactive timeline with scrubbing, selection, splitting,
-  trimming, and track controls.
+  media bin with thumbnails and waveforms, preview of decoded frames at the
+  playhead, inspector, effect controls, and an interactive timeline with
+  scrubbing, selection, splitting, trimming, and track controls.
 - Formatting, linting, documentation, test, and cross-platform CI configuration.
 
 ## Not implemented yet
 
-Beacon does **not** play or encode media yet. The preview panel shows a decoded
-thumbnail for the active video layer rather than a real-time composited frame.
-GPU compositing, audio device output, playback clocks, and export encoding are
-planned roadmap items. The FFmpeg sidecar is an ingestion backend; real-time
-playback will use an FFmpeg bindings backend behind the same traits.
+Beacon does **not** play or encode media yet. The preview panel decodes frames
+at the paused playhead and caches them; during playback it reuses cached frames
+or falls back to the asset thumbnail. It does not composite multiple layers or
+synchronize audio. GPU compositing, audio device output, playback clocks, and
+export encoding are planned roadmap items. The FFmpeg sidecar is an ingestion
+backend; real-time playback will use an FFmpeg bindings backend behind the same
+traits.
 
 ## Architecture at a glance
 
 ```mermaid
 flowchart TD
     UI[beacon-ui<br/>desktop shell] --> CMD[beacon-command<br/>commands + undo]
-    AI[beacon-ai<br/>MCP tool bridge] --> CMD
+    MCP[beacon-mcp<br/>stdio server] --> AI[beacon-ai<br/>tool bridge]
+    AI --> CMD
     CMD --> PROJECT[beacon-project<br/>document + persistence]
     PROJECT --> TIMELINE[beacon-timeline<br/>tracks + clips]
     PROJECT --> MEDIA[beacon-media<br/>asset metadata]
@@ -68,8 +74,9 @@ flowchart TD
 ```
 
 The dependency graph flows inward toward `beacon-core`. No domain crate depends
-on the UI, and the UI does not own editing state. Every mutation is a
-`beacon_command::Command`, which is also the surface exposed to future AI agents.
+on the UI, and the UI does not own editing state. Every editing mutation is a
+`beacon_command::Command`, which is also the surface exposed to AI agents through
+`beacon-ai` and `beacon-mcp`.
 
 ## Workspace
 
@@ -77,7 +84,7 @@ on the UI, and the UI does not own editing state. Every mutation is a
 | --- | --- |
 | `beacon-core` | Typed IDs, frame-accurate time, ranges, resolutions, core errors |
 | `beacon-effects` | Effect definitions, parameter schemas, registry |
-| `beacon-media` | Media metadata, probing, thumbnails, waveforms, decoder traits, worker |
+| `beacon-media` | Media metadata, probing, thumbnails, preview frames, waveforms, decoder traits, worker |
 | `beacon-audio` | Audio formats, buffers, gain, deterministic mixing |
 | `beacon-timeline` | Tracks, clips, overlap validation, trim/split/move operations |
 | `beacon-project` | Project settings, document model, versioned JSON persistence |
@@ -85,8 +92,9 @@ on the UI, and the UI does not own editing state. Every mutation is a
 | `beacon-export` | Export presets, container/codec validation, job lifecycle |
 | `beacon-command` | Serializable editing commands, results, undo/redo editor |
 | `beacon-ai` | MCP tool catalog, project snapshots, JSON command bridge |
+| `beacon-mcp` | Standalone MCP stdio server with project open/save tools |
 | `beacon-ui` | Desktop UI built on `eframe`/`egui` |
-| `beacon-app` | Application entry point and logging |
+| `beacon-app` | Application entry point and logging; produces the `beacon` binary |
 
 See [docs/architecture/workspace.md](docs/architecture/workspace.md) for details.
 
@@ -110,8 +118,20 @@ cargo run -p beacon-app
 The first launch opens a demo project. Use **Import media…** to probe a real
 video, audio, or image file. Imported assets show a thumbnail and, when audio is
 present, a waveform. Add an asset to the timeline, select clips to inspect them,
-and press Play to scrub the preview plan. The preview shows the active video
-layer's thumbnail until real-time compositing lands.
+and move the playhead. The preview decodes a frame from the top video layer at
+the paused playhead and caches it. Press Play to scrub the preview plan; playback
+reuses cached frames or the asset thumbnail until real-time compositing lands.
+
+### MCP server
+
+```bash
+cargo build -p beacon-mcp
+./target/debug/beacon-mcp path/to/project.json
+```
+
+The server speaks newline-delimited JSON-RPC over stdio. See
+[docs/architecture/mcp-server.md](docs/architecture/mcp-server.md) for a client
+configuration and the full tool list.
 
 ### Quality checks
 
@@ -133,16 +153,19 @@ cargo doc-check
 
 ## AI and MCP direction
 
-The AI layer is intentionally a bridge, not a model integration. `beacon-ai`
-exposes a stable tool catalog:
+The AI layer is a bridge, not a model integration. `beacon-ai` exposes a stable
+tool catalog and `beacon-mcp` serves it over the Model Context Protocol:
 
 - `beacon_get_project` — read-only project snapshot.
 - `beacon_list_commands` — discover supported editing commands.
 - `beacon_execute_command` — apply one validated, undoable command.
+- `beacon_open_project` — load a project file.
+- `beacon_save_project` — save the current project.
 
-Because commands are serializable and UI-independent, a future MCP server can
-drive the same editing paths as the desktop shell. See
-[docs/architecture/ai-integration.md](docs/architecture/ai-integration.md).
+The desktop UI and MCP clients share the same serializable editing commands;
+project open and save are session operations. See
+[docs/architecture/ai-integration.md](docs/architecture/ai-integration.md) and
+[docs/architecture/mcp-server.md](docs/architecture/mcp-server.md).
 
 ## Documentation
 
@@ -150,6 +173,7 @@ drive the same editing paths as the desktop shell. See
 - [Workspace and crate responsibilities](docs/architecture/workspace.md)
 - [Project format](docs/architecture/project-format.md)
 - [AI and MCP integration](docs/architecture/ai-integration.md)
+- [MCP server](docs/architecture/mcp-server.md)
 - [Development setup](docs/development/setup.md)
 - [Testing strategy](docs/development/testing.md)
 - [Architecture decision records](docs/adr/)

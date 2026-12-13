@@ -163,6 +163,11 @@ impl MediaAsset {
         &self.path
     }
 
+    /// Replaces the source path.
+    pub fn set_path(&mut self, path: impl Into<PathBuf>) {
+        self.path = path.into();
+    }
+
     /// Returns the media kind.
     #[must_use]
     pub const fn kind(&self) -> MediaKind {
@@ -283,6 +288,11 @@ impl MediaLibrary {
     /// Iterates over assets in insertion order.
     pub fn iter(&self) -> impl Iterator<Item = &MediaAsset> {
         self.assets.iter()
+    }
+
+    /// Iterates over assets mutably in insertion order.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut MediaAsset> {
+        self.assets.iter_mut()
     }
 
     /// Returns the number of assets.

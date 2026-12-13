@@ -1,19 +1,23 @@
 # AI and MCP integration
 
-AI integration is a first-class architectural concern, but Beacon does not embed
-an AI model or a network server in the foundation. Instead, it exposes a stable,
-serializable command surface that an MCP server can wrap.
+AI integration is a first-class architectural concern. Beacon does not embed a
+model in the editor, but it exposes a stable command surface through
+`beacon-ai` and a standalone MCP server through `beacon-mcp`.
 
 ## Design
 
 ```mermaid
 sequenceDiagram
-    participant Agent as AI agent
-    participant MCP as MCP server (future)
+    participant Agent as MCP client / agent
+    participant MCP as beacon-mcp
     participant Bridge as beacon-ai
     participant Editor as beacon-command::Editor
     participant Project as beacon-project
 
+    Agent->>MCP: initialize
+    MCP-->>Agent: protocol version + tool capability
+    Agent->>MCP: tools/list
+    MCP-->>Agent: tool catalog
     Agent->>MCP: tools/call beacon_execute_command
     MCP->>Bridge: execute_tool(editor, name, args)
     Bridge->>Editor: execute(Command)
@@ -24,17 +28,23 @@ sequenceDiagram
     MCP-->>Agent: tool result
 ```
 
+The desktop UI and MCP clients share the same command implementation for
+editing. Project open and save are session operations, not editing commands.
+
 ## Tool catalog
 
-`beacon_ai::tool_catalog()` returns three tools:
+`beacon_ai::tool_catalog()` returns five tools:
 
 | Tool | Purpose |
 | --- | --- |
 | `beacon_get_project` | Read-only snapshot of settings, tracks, clips, effects, media |
 | `beacon_list_commands` | Discover supported command names |
 | `beacon_execute_command` | Apply one validated, undoable command |
+| `beacon_open_project` | Load a project file and replace the editor session |
+| `beacon_save_project` | Save the current project to a file |
 
-The catalog is static metadata. It does not claim that a transport server exists.
+`beacon-mcp` advertises this catalog over stdio. See
+[MCP server](mcp-server.md) for transport and client configuration.
 
 ## Command payload
 
@@ -65,25 +75,23 @@ locked tracks, and source overruns return errors without mutating the project.
 - The same operation can be invoked by a button, a test, or an MCP tool.
 - Validation and invariants stay in one place.
 - Structured results give agents entity IDs and summaries.
+- A headless server can run on CI or a workstation without a display server.
 
-## MCP server roadmap
+## Session and persistence
 
-A future `beacon-mcp` binary or feature will:
-
-1. negotiate one of the supported protocol revisions,
-2. advertise the catalog from `beacon_ai`,
-3. own or connect to an editor session,
-4. translate tool calls into `execute_tool`,
-5. expose read-only resources for project inspection.
-
-Transport, authentication, and process isolation are deliberately deferred until
-the editing surface is stable.
+The MCP server owns one editor session and one project per process. Project
+changes stay in memory until `beacon_save_project` is called. The server does
+not attach to a running desktop instance; the project file is the synchronization
+point. `beacon_open_project` replaces the session's project.
 
 ## Safety requirements
 
 - All commands are validated before mutation.
 - Commands are atomic; failures restore the previous project snapshot.
-- File paths from tools must be treated as untrusted input when import/export is
-  implemented.
-- The MCP server must not expose arbitrary filesystem or shell access.
+- File paths from tools are untrusted input and are passed to the project loader
+  or saver without shell expansion.
+- The MCP server exposes no shell and no general-purpose filesystem access; its
+  file operations are limited to project open and save.
+- The server has no network listener; authentication is required before any
+  future network transport is added.
 - Tool results must not leak secrets or local paths beyond what the user intends.

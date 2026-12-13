@@ -36,8 +36,9 @@ Relevant areas include:
 - denial-of-service issues in media or project processing,
 - privilege or sandbox boundary issues.
 
-The current repository does not yet decode untrusted media or expose a network
-server. Those surfaces will expand the scope as they are implemented.
+The current repository decodes local media through an FFmpeg sidecar and exposes
+a local stdio MCP server. It does not expose a network listener. Media parsing
+and MCP input handling are in scope.
 
 ## Dependency policy
 

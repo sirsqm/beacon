@@ -6,9 +6,20 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use beacon_core::AssetId;
+use beacon_core::{AssetId, Frame};
 
 use crate::{MediaBackend, MediaError, MediaInfo, Thumbnail, WaveformPeaks};
+
+/// Identity of a preview frame request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PreviewFrameRequest {
+    /// Asset being sampled.
+    pub asset_id: AssetId,
+    /// Source frame to sample.
+    pub source_frame: Frame,
+    /// Maximum decoded width in pixels.
+    pub max_width: u32,
+}
 
 /// Work submitted to the media worker.
 #[derive(Clone, Debug)]
@@ -30,6 +41,15 @@ pub enum MediaJob {
         at_seconds: f64,
         /// Maximum thumbnail width in pixels.
         max_width: u32,
+    },
+    /// Decode a preview frame for the timeline.
+    PreviewFrame {
+        /// Request identity used by the caller's cache.
+        request: PreviewFrameRequest,
+        /// File to decode.
+        path: PathBuf,
+        /// Source position in seconds.
+        at_seconds: f64,
     },
     /// Extract waveform peaks.
     Waveform {
@@ -57,6 +77,13 @@ pub enum MediaEvent {
         /// Asset the result belongs to.
         asset_id: AssetId,
         /// Decoded thumbnail or error.
+        result: Result<Thumbnail, MediaError>,
+    },
+    /// Preview frame decoding finished.
+    PreviewFrameReady {
+        /// Request that produced the result.
+        request: PreviewFrameRequest,
+        /// Decoded preview image or error.
         result: Result<Thumbnail, MediaError>,
     },
     /// Waveform extraction finished.
@@ -178,6 +205,14 @@ fn worker_loop(
             } => MediaEvent::ThumbnailReady {
                 asset_id,
                 result: backend.thumbnail(&path, at_seconds, max_width),
+            },
+            MediaJob::PreviewFrame {
+                request,
+                path,
+                at_seconds,
+            } => MediaEvent::PreviewFrameReady {
+                request,
+                result: backend.thumbnail(&path, at_seconds, request.max_width),
             },
             MediaJob::Waveform {
                 asset_id,

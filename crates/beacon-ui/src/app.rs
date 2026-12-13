@@ -1,6 +1,6 @@
 //! Main application shell and panels.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -8,8 +8,8 @@ use beacon_command::{Command, Editor};
 use beacon_core::{AssetId, ClipId, Frame, TimeRange, TrackId};
 use beacon_effects::{EffectInstance, EffectRegistry, ParameterKind, ParameterValue};
 use beacon_media::{
-    FfmpegSidecar, MediaAsset, MediaBackend, MediaEvent, MediaJob, MediaKind, MediaWorker,
-    WaveformPeaks,
+    FfmpegSidecar, MediaAsset, MediaBackend, MediaError, MediaEvent, MediaJob, MediaKind,
+    MediaWorker, PreviewFrameRequest, Thumbnail, WaveformPeaks,
 };
 use beacon_project::{Project, ProjectSettings};
 use beacon_render::{PreviewQuality, plan_frame};
@@ -22,6 +22,9 @@ use eframe::egui::{
 use crate::demo;
 use crate::theme::{self, ACCENT, GRID, TEXT, TEXT_DIM};
 use crate::timeline_view::{self, TimelineAction};
+
+const PREVIEW_CACHE_CAPACITY: usize = 24;
+const PREVIEW_MAX_WIDTH: u32 = 960;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Selection {
@@ -55,6 +58,9 @@ pub(crate) struct BeaconApp {
     pending_imports: HashMap<AssetId, PendingImport>,
     thumbnails: HashMap<AssetId, egui::TextureHandle>,
     waveforms: HashMap<AssetId, WaveformPeaks>,
+    preview_frames: HashMap<PreviewFrameRequest, egui::TextureHandle>,
+    preview_order: VecDeque<PreviewFrameRequest>,
+    pending_preview: Option<PreviewFrameRequest>,
     playhead: Frame,
     playing: bool,
     play_accumulator: f64,
@@ -97,6 +103,9 @@ impl BeaconApp {
             pending_imports: HashMap::new(),
             thumbnails: HashMap::new(),
             waveforms: HashMap::new(),
+            preview_frames: HashMap::new(),
+            preview_order: VecDeque::new(),
+            pending_preview: None,
             playhead: Frame::ZERO,
             playing: false,
             play_accumulator: 0.0,
@@ -170,6 +179,9 @@ impl BeaconApp {
         self.pending_imports.clear();
         self.thumbnails.clear();
         self.waveforms.clear();
+        self.preview_frames.clear();
+        self.preview_order.clear();
+        self.pending_preview = None;
     }
 
     fn open_project(&mut self) {
@@ -400,12 +412,92 @@ impl BeaconApp {
                 },
                 Err(error) => self.error = Some(format!("Thumbnail failed: {error}")),
             },
+            MediaEvent::PreviewFrameReady { request, result } => {
+                if self.pending_preview == Some(request) {
+                    self.pending_preview = None;
+                }
+                if self
+                    .editor
+                    .project()
+                    .media()
+                    .get(request.asset_id)
+                    .is_none()
+                {
+                    return;
+                }
+                match result {
+                    Ok(thumbnail) => self.store_preview_frame(ctx, request, thumbnail),
+                    Err(error) => self.error = Some(format!("Preview frame failed: {error}")),
+                }
+                ctx.request_repaint();
+            },
             MediaEvent::WaveformReady { asset_id, result } => match result {
                 Ok(waveform) => {
                     self.waveforms.insert(asset_id, waveform);
                 },
                 Err(error) => self.error = Some(format!("Waveform failed: {error}")),
             },
+        }
+    }
+
+    fn store_preview_frame(
+        &mut self,
+        ctx: &egui::Context,
+        request: PreviewFrameRequest,
+        thumbnail: Thumbnail,
+    ) {
+        let resolution = thumbnail.resolution();
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [resolution.width() as usize, resolution.height() as usize],
+            thumbnail.rgba(),
+        );
+        let texture = ctx.load_texture(
+            format!(
+                "beacon-preview-{}-{}-{}",
+                request.asset_id,
+                request.source_frame.get(),
+                request.max_width
+            ),
+            image,
+            egui::TextureOptions::LINEAR,
+        );
+        if self.preview_frames.insert(request, texture).is_none() {
+            self.preview_order.push_back(request);
+        }
+        while self.preview_order.len() > PREVIEW_CACHE_CAPACITY {
+            if let Some(evicted) = self.preview_order.pop_front() {
+                self.preview_frames.remove(&evicted);
+            }
+        }
+    }
+
+    fn request_preview_frame(
+        &mut self,
+        ctx: &egui::Context,
+        request: PreviewFrameRequest,
+        path: PathBuf,
+        at_seconds: f64,
+    ) {
+        if self.playing
+            || self.pending_preview.is_some()
+            || self.preview_frames.contains_key(&request)
+        {
+            return;
+        }
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        match worker.submit(MediaJob::PreviewFrame {
+            request,
+            path,
+            at_seconds,
+        }) {
+            Ok(()) => {
+                self.pending_preview = Some(request);
+                ctx.request_repaint();
+            },
+            Err(MediaError::WorkerBusy) => {},
+            Err(error) => self.error = Some(format!("Preview frame failed: {error}")),
         }
     }
 
@@ -854,6 +946,33 @@ impl BeaconApp {
 
         let project = self.editor.project();
         let settings = project.settings();
+        let project_name = project.name().to_owned();
+        let plan = plan_frame(project, self.playhead);
+        let quality = PreviewQuality::Half;
+        let output = quality.resolution(settings.resolution());
+        let preview_request = plan.video_layers.last().and_then(|layer| {
+            let asset = project.media().get(layer.asset_id)?;
+            Some((
+                PreviewFrameRequest {
+                    asset_id: layer.asset_id,
+                    source_frame: layer.source_frame,
+                    max_width: output.width().min(PREVIEW_MAX_WIDTH),
+                },
+                asset.path().to_path_buf(),
+                layer.source_frame.as_seconds(settings.frame_rate()),
+            ))
+        });
+        let preview_texture = preview_request
+            .as_ref()
+            .and_then(|(request, _, _)| self.preview_frames.get(request).cloned());
+        let fallback_texture = plan
+            .video_layers
+            .last()
+            .and_then(|layer| self.thumbnails.get(&layer.asset_id).cloned());
+        let decoding = preview_request
+            .as_ref()
+            .is_some_and(|(request, _, _)| self.pending_preview == Some(*request));
+
         let aspect = settings.resolution().aspect_ratio() as f32;
         let inner = rect.shrink(24.0);
         let size = if inner.width() / inner.height() > aspect {
@@ -874,13 +993,7 @@ impl BeaconApp {
             StrokeKind::Inside,
         );
 
-        let plan = plan_frame(project, self.playhead);
-        let quality = PreviewQuality::Half;
-        let preview_texture = plan
-            .video_layers
-            .last()
-            .and_then(|layer| self.thumbnails.get(&layer.asset_id));
-        if let Some(texture) = preview_texture {
+        if let Some(texture) = preview_texture.as_ref().or(fallback_texture.as_ref()) {
             painter.image(
                 texture.id(),
                 video_rect,
@@ -890,6 +1003,8 @@ impl BeaconApp {
         } else {
             let headline = if plan.is_empty() {
                 "No media at the playhead".to_owned()
+            } else if decoding {
+                "Decoding preview frame…".to_owned()
             } else {
                 format!(
                     "{} video layer(s) · {} audio layer(s)",
@@ -911,8 +1026,8 @@ impl BeaconApp {
             format!(
                 "{}  ·  {}×{}  ·  {:?}",
                 self.timecode(self.playhead),
-                quality.resolution(settings.resolution()).width(),
-                quality.resolution(settings.resolution()).height(),
+                output.width(),
+                output.height(),
                 quality
             ),
             FontId::monospace(13.0),
@@ -921,10 +1036,14 @@ impl BeaconApp {
         painter.text(
             video_rect.left_top() + vec2(10.0, 8.0),
             Align2::LEFT_TOP,
-            format!("{}  ·  {}", project.name(), settings.frame_rate().fps()),
+            format!("{}  ·  {}", project_name, settings.frame_rate().fps()),
             FontId::proportional(12.0),
             TEXT_DIM,
         );
+
+        if let Some((request, path, at_seconds)) = preview_request {
+            self.request_preview_frame(ui.ctx(), request, path, at_seconds);
+        }
     }
 
     fn timeline_panel(&mut self, ui: &mut egui::Ui) {
@@ -1154,5 +1273,23 @@ mod tests {
             clip_id: clip.id(),
         });
         assert!(app.selected.is_none());
+    }
+
+    #[test]
+    fn preview_cache_evicts_old_frames() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let resolution = beacon_core::Resolution::new(1, 1).expect("resolution");
+        for index in 0..=PREVIEW_CACHE_CAPACITY {
+            let request = PreviewFrameRequest {
+                asset_id: AssetId::new(),
+                source_frame: Frame::new(index as u64),
+                max_width: 1,
+            };
+            let thumbnail = Thumbnail::new(resolution, vec![0, 0, 0, 255]).expect("thumbnail");
+            app.store_preview_frame(&ctx, request, thumbnail);
+        }
+        assert_eq!(app.preview_frames.len(), PREVIEW_CACHE_CAPACITY);
+        assert_eq!(app.preview_order.len(), PREVIEW_CACHE_CAPACITY);
     }
 }

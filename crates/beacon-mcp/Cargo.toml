@@ -1,0 +1,23 @@
+[package]
+name = "beacon-mcp"
+description = "Model Context Protocol stdio server for Beacon projects."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+beacon-ai.workspace = true
+beacon-command.workspace = true
+beacon-project.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+beacon-core.workspace = true
+beacon-media.workspace = true

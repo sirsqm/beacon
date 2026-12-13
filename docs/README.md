@@ -8,6 +8,7 @@ Start here if you are new to the repository.
 - [Workspace](architecture/workspace.md) — crate responsibilities and rules.
 - [Project format](architecture/project-format.md) — JSON schema and compatibility.
 - [AI and MCP integration](architecture/ai-integration.md) — tool catalog and command bridge.
+- [MCP server](architecture/mcp-server.md) — stdio server, tools, client setup, security.
 
 ## Development
 
@@ -24,6 +25,7 @@ Start here if you are new to the repository.
 - [ADR 0006](adr/0006-media-pipeline-deferred.md) — media pipeline selection deferred.
 - [ADR 0007](adr/0007-license.md) — MIT license.
 - [ADR 0008](adr/0008-media-backend.md) — FFmpeg sidecar for media ingestion.
+- [ADR 0009](adr/0009-mcp-stdio-server.md) — standalone MCP stdio server.
 
 ## Planning
 

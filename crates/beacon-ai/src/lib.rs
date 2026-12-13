@@ -1,13 +1,14 @@
 //! MCP-ready tool catalog and command bridge.
 //!
-//! This crate does not run an AI model or a network server. It defines the
-//! stable, serializable surface that an MCP server can expose: read-only project
-//! inspection, command discovery, and structured command execution.
+//! This crate does not run an AI model. It defines the stable, serializable
+//! surface exposed by the companion `beacon-mcp` stdio server: read-only project
+//! inspection, command discovery, structured command execution, and project
+//! open/save operations.
 
 #![forbid(unsafe_code)]
 
 use beacon_command::{COMMAND_NAMES, Command, CommandError, Editor};
-use beacon_project::Project;
+use beacon_project::{Project, ProjectError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -41,6 +42,7 @@ pub struct ToolDescriptor {
     /// Description shown to the model.
     pub description: String,
     /// JSON Schema for the tool arguments.
+    #[serde(rename = "inputSchema")]
     pub input_schema: Value,
 }
 
@@ -107,6 +109,9 @@ pub enum AiError {
     /// A command failed to apply.
     #[error(transparent)]
     Command(#[from] CommandError),
+    /// Project loading or saving failed.
+    #[error(transparent)]
+    Project(#[from] ProjectError),
     /// JSON serialization failed.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
@@ -158,6 +163,37 @@ pub fn tool_catalog() -> Vec<ToolDescriptor> {
                     }
                 },
                 "required": ["command"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "beacon_open_project".to_owned(),
+            description: "Load a Beacon project file and replace the current editor session."
+                .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to a Beacon project JSON file."
+                    }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "beacon_save_project".to_owned(),
+            description: "Save the current project to a Beacon project JSON file.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Destination path for the Beacon project JSON file."
+                    }
+                },
+                "required": ["path"],
                 "additionalProperties": false
             }),
         },
@@ -214,8 +250,31 @@ pub fn execute_tool(
             let result = editor.execute(&command)?;
             Ok(ToolResponse::text(serde_json::to_string_pretty(&result)?))
         },
+        "beacon_open_project" => {
+            let path = tool_path(name, arguments)?;
+            let project = Project::load(path)?;
+            editor.replace_project(project);
+            Ok(ToolResponse::text(format!("Opened project from {path}")))
+        },
+        "beacon_save_project" => {
+            let path = tool_path(name, arguments)?;
+            editor.project().save(path)?;
+            editor.mark_saved();
+            Ok(ToolResponse::text(format!("Saved project to {path}")))
+        },
         other => Err(AiError::UnknownTool(other.to_owned())),
     }
+}
+
+fn tool_path<'a>(tool: &str, arguments: &'a Value) -> Result<&'a str, AiError> {
+    arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+        .ok_or_else(|| AiError::InvalidArguments {
+            tool: tool.to_owned(),
+            message: "missing non-empty `path` field".to_owned(),
+        })
 }
 
 /// Builds a stable, read-only JSON snapshot of a project.
@@ -269,11 +328,13 @@ pub fn project_snapshot(project: &Project) -> Value {
                 "kind": asset.kind(),
                 "duration": asset.duration(),
                 "resolution": asset.resolution(),
+                "source_frame_rate": asset.source_frame_rate(),
                 "audio": asset.audio()
             })
         })
         .collect::<Vec<_>>();
     json!({
+        "schema_version": project.schema_version(),
         "name": project.name(),
         "settings": {
             "frame_rate": settings.frame_rate(),
@@ -320,7 +381,9 @@ mod tests {
             vec![
                 "beacon_get_project",
                 "beacon_list_commands",
-                "beacon_execute_command"
+                "beacon_execute_command",
+                "beacon_open_project",
+                "beacon_save_project"
             ]
         );
         let execute = catalog
@@ -380,6 +443,51 @@ mod tests {
     }
 
     #[test]
+    fn open_and_save_tools_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "beacon-ai-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let path = dir.join("project.json");
+        let path = path.to_string_lossy().into_owned();
+        let (mut editor, asset_id) = editor();
+        let track = editor.project().timeline().tracks()[0].id();
+        execute_tool(
+            &mut editor,
+            "beacon_execute_command",
+            &json!({
+                "command": {
+                    "command": "add_clip",
+                    "track_id": track,
+                    "asset_id": asset_id,
+                    "name": "saved clip",
+                    "start": 0,
+                    "duration": 60,
+                    "source_start": 0
+                }
+            }),
+        )
+        .expect("add clip");
+        let saved = execute_tool(&mut editor, "beacon_save_project", &json!({ "path": path }))
+            .expect("save project");
+        assert!(!saved.is_error);
+
+        let mut opened =
+            Editor::new(Project::new("Different", ProjectSettings::default()).expect("project"));
+        let response = execute_tool(&mut opened, "beacon_open_project", &json!({ "path": path }))
+            .expect("open project");
+        assert!(!response.is_error);
+        assert_eq!(opened.project().name(), "AI");
+        assert!(opened.project().media().get(asset_id).is_some());
+        assert_eq!(opened.project().timeline().duration(), Frame::new(60));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn server_manifest_contains_tools_and_protocols() {
         let manifest = server_manifest();
         assert_eq!(manifest["name"], "beacon");
@@ -390,6 +498,6 @@ mod tests {
                 .len(),
             MCP_PROTOCOL_VERSIONS.len()
         );
-        assert_eq!(manifest["tools"].as_array().expect("tools").len(), 3);
+        assert_eq!(manifest["tools"].as_array().expect("tools").len(), 5);
     }
 }
