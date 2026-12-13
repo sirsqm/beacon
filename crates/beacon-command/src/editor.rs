@@ -151,7 +151,7 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::result::EntityRef;
-    use beacon_core::{AssetId, Frame, TrackId};
+    use beacon_core::{AssetId, Frame, TimeRange, TrackId};
     use beacon_media::{MediaAsset, MediaKind};
     use beacon_project::ProjectSettings;
     use beacon_timeline::TrackKind;
@@ -408,5 +408,100 @@ mod tests {
             .expect("split");
         assert_eq!(split.created.len(), 2);
         assert_eq!(editor.project().timeline().tracks()[0].clips().len(), 2);
+    }
+
+    #[test]
+    fn ripple_duplicate_and_slip_commands_update_the_timeline() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let first = editor
+            .execute(&add_clip(asset_id, video_track))
+            .expect("add first");
+        let EntityRef::Clip(first_id) = first.created[0] else {
+            panic!("expected first clip");
+        };
+        let second = editor
+            .execute(&Command::AddClip {
+                track_id: video_track,
+                asset_id,
+                name: "second".to_owned(),
+                start: Frame::new(200),
+                duration: Frame::new(100),
+                source_start: Frame::ZERO,
+            })
+            .expect("add second");
+        let EntityRef::Clip(second_id) = second.created[0] else {
+            panic!("expected second clip");
+        };
+
+        editor
+            .execute(&Command::RippleDeleteClip {
+                track_id: video_track,
+                clip_id: first_id,
+            })
+            .expect("ripple delete");
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, second_id)
+                .expect("second")
+                .range()
+                .start(),
+            Frame::new(100)
+        );
+
+        let duplicate = editor
+            .execute(&Command::DuplicateClip {
+                track_id: video_track,
+                clip_id: second_id,
+                new_start: Frame::new(200),
+            })
+            .expect("duplicate");
+        let EntityRef::Clip(duplicate_id) = duplicate.created[0] else {
+            panic!("expected duplicate");
+        };
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, duplicate_id)
+                .expect("duplicate")
+                .range(),
+            TimeRange::new(Frame::new(200), Frame::new(100))
+        );
+
+        editor
+            .execute(&Command::SlipClip {
+                track_id: video_track,
+                clip_id: duplicate_id,
+                delta: 50,
+            })
+            .expect("slip forward");
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, duplicate_id)
+                .expect("duplicate")
+                .source_start(),
+            Frame::new(50)
+        );
+        assert!(matches!(
+            editor.execute(&Command::SlipClip {
+                track_id: video_track,
+                clip_id: duplicate_id,
+                delta: -100,
+            }),
+            Err(CommandError::SourceRangeUnderflow { shortfall }) if shortfall == Frame::new(50)
+        ));
+        assert!(matches!(
+            editor.execute(&Command::SlipClip {
+                track_id: video_track,
+                clip_id: duplicate_id,
+                delta: 300,
+            }),
+            Err(CommandError::SourceRangeExceeded { requested, available })
+                if requested == Frame::new(450) && available == Frame::new(300)
+        ));
     }
 }

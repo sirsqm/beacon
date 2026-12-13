@@ -48,11 +48,27 @@ The catalog comes from `beacon_ai::tool_catalog()`:
 | `beacon_get_project` | Read-only snapshot of settings, tracks, clips, effects, and media |
 | `beacon_list_commands` | Discover every supported structured editing command |
 | `beacon_execute_command` | Apply one validated, undoable command |
+| `beacon_undo` | Undo the most recent command |
+| `beacon_redo` | Redo the most recently undone command |
 | `beacon_open_project` | Load a project file and replace the current editor session |
 | `beacon_save_project` | Save the current project to a project file |
 
 Tool execution errors are returned as MCP tool results with `"isError": true`.
 Malformed JSON-RPC requests and unknown methods use JSON-RPC error objects.
+
+## Resources
+
+Read-only resources expose project state without a tool call:
+
+| URI | Contents |
+| --- | --- |
+| `beacon://project` | Settings, duration, tracks, clips, effects, and media |
+| `beacon://timeline` | Timeline duration, tracks, clips, and effects |
+| `beacon://media` | Imported media assets and metadata |
+| `beacon://commands` | Structured command names accepted by `beacon_execute_command` |
+
+`resources/list` returns the catalog and `resources/read` returns one
+`application/json` text item.
 
 ## Protocol support
 
@@ -61,7 +77,8 @@ Malformed JSON-RPC requests and unknown methods use JSON-RPC error objects.
 - `ping` returns an empty result.
 - `tools/list` returns the tool catalog.
 - `tools/call` executes a tool.
-- `resources/list` currently returns an empty list.
+- `resources/list` returns the read-only resource catalog.
+- `resources/read` returns one JSON resource by URI.
 - `shutdown` returns a null result.
 
 Requests without an `id` are treated as notifications and produce no response.
@@ -71,9 +88,10 @@ Requests without an `id` are treated as notifications and produce no response.
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"beacon_get_project","arguments":{}}}
+{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"beacon://project"}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"beacon_execute_command","arguments":{"command":{"command":"add_clip","track_id":"…","asset_id":"…","name":"Opening shot","start":0,"duration":150,"source_start":0}}}}
-{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"beacon_save_project","arguments":{"path":"C:\\Projects\\demo.json"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"beacon_undo","arguments":{}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"beacon_save_project","arguments":{"path":"C:\\Projects\\demo.json"}}}
 ```
 
 A client normally performs `initialize`, sends
@@ -87,7 +105,7 @@ this ordering, but clients should follow the protocol.
 - Changes are in memory until `beacon_save_project` is called.
 - The server does not attach to a running desktop instance. Use the project file
   as the synchronization point, or open the file after the server saves it.
-- Undo and redo exist in the editor but are not yet exposed as MCP tools.
+- `beacon_undo` and `beacon_redo` operate on the session's editing history.
 
 ## Security boundaries
 
@@ -103,8 +121,7 @@ this ordering, but clients should follow the protocol.
 
 ## Future work
 
-- Read-only MCP resources for project snapshots and media metadata.
-- Undo/redo and command grouping tools.
+- Command grouping and human approval flows.
 - A local socket for live synchronization with the desktop application.
 - Approval and audit hooks for destructive operations.
 - A render/export tool once the export backend exists.

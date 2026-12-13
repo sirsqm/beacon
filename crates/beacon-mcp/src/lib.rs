@@ -12,10 +12,17 @@
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use beacon_ai::{AiError, MCP_PROTOCOL_VERSIONS, ToolResponse, execute_tool, tool_catalog};
-use beacon_command::Editor;
+use beacon_ai::{
+    AiError, MCP_PROTOCOL_VERSIONS, ToolResponse, execute_tool, project_snapshot, tool_catalog,
+};
+use beacon_command::{COMMAND_NAMES, Editor};
 use beacon_project::{Project, ProjectError};
 use serde_json::{Value, json};
+
+const PROJECT_RESOURCE: &str = "beacon://project";
+const TIMELINE_RESOURCE: &str = "beacon://timeline";
+const MEDIA_RESOURCE: &str = "beacon://media";
+const COMMANDS_RESOURCE: &str = "beacon://commands";
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -116,7 +123,8 @@ impl McpServer {
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tool_catalog() })),
             "tools/call" => self.call_tool(&params),
-            "resources/list" => Ok(json!({ "resources": [] })),
+            "resources/list" => Ok(json!({ "resources": resource_catalog() })),
+            "resources/read" => self.read_resource(&params),
             "shutdown" => Ok(Value::Null),
             _ => Err(RpcError::method_not_found(method)),
         };
@@ -171,6 +179,72 @@ impl McpServer {
         }
         serde_json::to_value(response).map_err(|error| RpcError::internal(error.to_string()))
     }
+
+    fn read_resource(&self, params: &Value) -> Result<Value, RpcError> {
+        let uri = params
+            .get("uri")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::invalid_params("missing resource `uri`"))?;
+        let snapshot = match uri {
+            PROJECT_RESOURCE => project_snapshot(self.editor.project()),
+            TIMELINE_RESOURCE => {
+                let project = project_snapshot(self.editor.project());
+                json!({
+                    "duration": project["duration"],
+                    "tracks": project["tracks"]
+                })
+            },
+            MEDIA_RESOURCE => {
+                let project = project_snapshot(self.editor.project());
+                json!({ "media": project["media"] })
+            },
+            COMMANDS_RESOURCE => json!({ "commands": COMMAND_NAMES }),
+            _ => {
+                return Err(RpcError::invalid_params(format!(
+                    "unknown resource {uri:?}"
+                )));
+            },
+        };
+        let text = serde_json::to_string_pretty(&snapshot)
+            .map_err(|error| RpcError::internal(error.to_string()))?;
+        Ok(json!({
+            "contents": [{
+                "uri": uri,
+                "mimeType": "application/json",
+                "text": text
+            }]
+        }))
+    }
+}
+
+/// Returns the read-only resources advertised by the server.
+fn resource_catalog() -> Value {
+    json!([
+        {
+            "uri": PROJECT_RESOURCE,
+            "name": "Project snapshot",
+            "description": "Settings, duration, tracks, clips, effects, and media.",
+            "mimeType": "application/json"
+        },
+        {
+            "uri": TIMELINE_RESOURCE,
+            "name": "Timeline",
+            "description": "Track and clip structure without media metadata.",
+            "mimeType": "application/json"
+        },
+        {
+            "uri": MEDIA_RESOURCE,
+            "name": "Media library",
+            "description": "Imported media assets and their metadata.",
+            "mimeType": "application/json"
+        },
+        {
+            "uri": COMMANDS_RESOURCE,
+            "name": "Command names",
+            "description": "Structured editing commands accepted by beacon_execute_command.",
+            "mimeType": "application/json"
+        }
+    ])
 }
 
 /// Runs the MCP server over stdin/stdout until EOF.
@@ -202,13 +276,17 @@ fn initialize_result(params: &Value) -> Value {
         "capabilities": {
             "tools": {
                 "listChanged": false
+            },
+            "resources": {
+                "subscribe": false,
+                "listChanged": false
             }
         },
         "serverInfo": {
             "name": "beacon",
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "Use beacon_get_project to inspect state, beacon_list_commands before editing, and beacon_save_project to persist changes."
+        "instructions": "Use beacon_get_project or the beacon://project resource to inspect state, beacon_list_commands before editing, beacon_undo/beacon_redo to navigate history, and beacon_save_project to persist changes."
     })
 }
 
@@ -305,6 +383,10 @@ mod tests {
             response["result"]["capabilities"]["tools"]["listChanged"],
             false
         );
+        assert_eq!(
+            response["result"]["capabilities"]["resources"]["subscribe"],
+            false
+        );
         assert_eq!(response["result"]["serverInfo"]["name"], "beacon");
     }
 
@@ -316,7 +398,7 @@ mod tests {
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
         );
         let tools = response["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 7);
         assert!(tools[0].get("inputSchema").is_some());
         assert!(tools[0].get("input_schema").is_none());
         assert!(
@@ -324,6 +406,52 @@ mod tests {
                 .iter()
                 .any(|tool| tool["name"] == "beacon_save_project")
         );
+        assert!(tools.iter().any(|tool| tool["name"] == "beacon_undo"));
+    }
+
+    #[test]
+    fn resources_list_and_read_project_state() {
+        let (mut server, _) = server();
+        let response = call(
+            &mut server,
+            json!({ "jsonrpc": "2.0", "id": 8, "method": "resources/list" }),
+        );
+        let resources = response["result"]["resources"]
+            .as_array()
+            .expect("resources array");
+        assert_eq!(resources.len(), 4);
+        assert!(
+            resources
+                .iter()
+                .any(|resource| resource["uri"] == PROJECT_RESOURCE)
+        );
+
+        let response = call(
+            &mut server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "resources/read",
+                "params": { "uri": PROJECT_RESOURCE }
+            }),
+        );
+        let text = response["result"]["contents"][0]["text"]
+            .as_str()
+            .expect("resource text");
+        let snapshot: Value = serde_json::from_str(text).expect("snapshot json");
+        assert_eq!(snapshot["name"], "MCP");
+        assert_eq!(snapshot["tracks"].as_array().expect("tracks").len(), 2);
+
+        let response = call(
+            &mut server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "resources/read",
+                "params": { "uri": "beacon://missing" }
+            }),
+        );
+        assert_eq!(response["error"]["code"], INVALID_PARAMS);
     }
 
     #[test]

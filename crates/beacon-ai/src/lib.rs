@@ -167,6 +167,24 @@ pub fn tool_catalog() -> Vec<ToolDescriptor> {
             }),
         },
         ToolDescriptor {
+            name: "beacon_undo".to_owned(),
+            description: "Undo the most recent editing command.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "beacon_redo".to_owned(),
+            description: "Redo the most recently undone editing command.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
             name: "beacon_open_project".to_owned(),
             description: "Load a Beacon project file and replace the current editor session."
                 .to_owned(),
@@ -249,6 +267,22 @@ pub fn execute_tool(
                 })?;
             let result = editor.execute(&command)?;
             Ok(ToolResponse::text(serde_json::to_string_pretty(&result)?))
+        },
+        "beacon_undo" => {
+            if editor.undo() {
+                Ok(ToolResponse::text("Undid the most recent command."))
+            } else {
+                Ok(ToolResponse::error("Nothing to undo."))
+            }
+        },
+        "beacon_redo" => {
+            if editor.redo() {
+                Ok(ToolResponse::text(
+                    "Redid the most recently undone command.",
+                ))
+            } else {
+                Ok(ToolResponse::error("Nothing to redo."))
+            }
         },
         "beacon_open_project" => {
             let path = tool_path(name, arguments)?;
@@ -382,6 +416,8 @@ mod tests {
                 "beacon_get_project",
                 "beacon_list_commands",
                 "beacon_execute_command",
+                "beacon_undo",
+                "beacon_redo",
                 "beacon_open_project",
                 "beacon_save_project"
             ]
@@ -427,6 +463,39 @@ mod tests {
             execute_tool(&mut editor, "beacon_execute_command", &arguments).expect("tool call");
         assert!(!response.is_error);
         assert_eq!(editor.project().timeline().duration(), Frame::new(60));
+    }
+
+    #[test]
+    fn undo_and_redo_tools_control_history() {
+        let (mut editor, asset_id) = editor();
+        let track = editor.project().timeline().tracks()[0].id();
+        let arguments = json!({
+            "command": {
+                "command": "add_clip",
+                "track_id": track,
+                "asset_id": asset_id,
+                "name": "AI clip",
+                "start": 0,
+                "duration": 60,
+                "source_start": 0
+            }
+        });
+        execute_tool(&mut editor, "beacon_execute_command", &arguments).expect("add clip");
+        assert_eq!(editor.project().timeline().duration(), Frame::new(60));
+
+        let undo = execute_tool(&mut editor, "beacon_undo", &json!({})).expect("undo");
+        assert!(!undo.is_error);
+        assert_eq!(editor.project().timeline().duration(), Frame::ZERO);
+
+        let redo = execute_tool(&mut editor, "beacon_redo", &json!({})).expect("redo");
+        assert!(!redo.is_error);
+        assert_eq!(editor.project().timeline().duration(), Frame::new(60));
+
+        assert!(
+            execute_tool(&mut editor, "beacon_redo", &json!({}))
+                .expect("empty redo")
+                .is_error
+        );
     }
 
     #[test]
@@ -498,6 +567,6 @@ mod tests {
                 .len(),
             MCP_PROTOCOL_VERSIONS.len()
         );
-        assert_eq!(manifest["tools"].as_array().expect("tools").len(), 5);
+        assert_eq!(manifest["tools"].as_array().expect("tools").len(), 7);
     }
 }

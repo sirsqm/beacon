@@ -145,6 +145,46 @@ impl BeaconApp {
         }
     }
 
+    fn duplicate_selected(&mut self) {
+        let Some(selection) = self.selected else {
+            return;
+        };
+        let new_start = self
+            .editor
+            .project()
+            .timeline()
+            .track(selection.track_id)
+            .map(beacon_timeline::Track::duration);
+        if let Some(new_start) = new_start {
+            self.apply(Command::DuplicateClip {
+                track_id: selection.track_id,
+                clip_id: selection.clip_id,
+                new_start,
+            });
+        }
+    }
+
+    fn ripple_delete_selected(&mut self) {
+        let Some(selection) = self.selected else {
+            return;
+        };
+        self.apply(Command::RippleDeleteClip {
+            track_id: selection.track_id,
+            clip_id: selection.clip_id,
+        });
+    }
+
+    fn slip_selected(&mut self, delta: i64) {
+        let Some(selection) = self.selected else {
+            return;
+        };
+        self.apply(Command::SlipClip {
+            track_id: selection.track_id,
+            clip_id: selection.clip_id,
+            delta,
+        });
+    }
+
     fn timecode(&self, frame: Frame) -> String {
         self.editor
             .project()
@@ -813,12 +853,32 @@ impl BeaconApp {
                     });
                 }
             });
-            if ui.button("Delete clip").clicked() {
-                self.apply(Command::RemoveClip {
-                    track_id: data.track_id,
-                    clip_id: data.clip_id,
-                });
-            }
+            ui.horizontal(|ui| {
+                if ui.button("Duplicate").clicked() {
+                    self.duplicate_selected();
+                }
+                if ui.button("Ripple delete").clicked() {
+                    self.ripple_delete_selected();
+                }
+                if ui.button("Delete clip").clicked() {
+                    self.apply(Command::RemoveClip {
+                        track_id: data.track_id,
+                        clip_id: data.clip_id,
+                    });
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Slip source").color(TEXT_DIM));
+                let one_second =
+                    Frame::from_seconds(1.0, self.editor.project().settings().frame_rate()).get();
+                let delta = i64::try_from(one_second).unwrap_or(i64::MAX);
+                if ui.button("-1s").clicked() {
+                    self.slip_selected(-delta);
+                }
+                if ui.button("+1s").clicked() {
+                    self.slip_selected(delta);
+                }
+            });
 
             ui.separator();
             ui.heading("Effects");
@@ -1071,6 +1131,18 @@ impl BeaconApp {
                 });
             }
             if ui
+                .add_enabled(selected.is_some(), egui::Button::new("Ripple delete"))
+                .clicked()
+            {
+                self.ripple_delete_selected();
+            }
+            if ui
+                .add_enabled(selected.is_some(), egui::Button::new("Duplicate"))
+                .clicked()
+            {
+                self.duplicate_selected();
+            }
+            if ui
                 .add_enabled(selected.is_some(), egui::Button::new("Move to playhead"))
                 .clicked()
                 && let Some(selection) = selected
@@ -1272,6 +1344,44 @@ mod tests {
             track_id: track.id(),
             clip_id: clip.id(),
         });
+        assert!(app.selected.is_none());
+    }
+
+    #[test]
+    fn duplicate_and_ripple_delete_operate_on_the_selection() {
+        let mut app = test_app();
+        let track = app.editor.project().timeline().tracks()[0].clone();
+        let clip = track.clips()[0].clone();
+        app.selected = Some(Selection {
+            track_id: track.id(),
+            clip_id: clip.id(),
+        });
+        let before = track.clips().len();
+        app.duplicate_selected();
+        assert!(app.error.is_none());
+        let after = app
+            .editor
+            .project()
+            .timeline()
+            .track(track.id())
+            .expect("track")
+            .clips()
+            .len();
+        assert_eq!(after, before + 1);
+
+        app.selected = Some(Selection {
+            track_id: track.id(),
+            clip_id: clip.id(),
+        });
+        app.ripple_delete_selected();
+        assert!(app.error.is_none());
+        assert!(
+            app.editor
+                .project()
+                .timeline()
+                .find_clip(clip.id())
+                .is_none()
+        );
         assert!(app.selected.is_none());
     }
 

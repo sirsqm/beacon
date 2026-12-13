@@ -36,9 +36,12 @@ The server:
 - executes tools through `beacon_ai::execute_tool`, which delegates to the same
   validated `Editor` used by the desktop UI;
 - supports `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`,
-  and the standard initialized/cancelled notifications;
+  `resources/read`, and the standard initialized/cancelled notifications;
 - adds `beacon_open_project` and `beacon_save_project` tools so clients can
   choose and persist a project without restarting the process;
+- adds `beacon_undo` and `beacon_redo` tools for session history;
+- serves read-only `beacon://project`, `beacon://timeline`, `beacon://media`, and
+  `beacon://commands` resources;
 - writes protocol messages to stdout and diagnostics to stderr.
 
 The server does not expose a shell, general-purpose filesystem access, network
@@ -56,4 +59,5 @@ supplied by the client.
   JSON object per line.
 - Authentication is out of scope because the server is a local child process.
   A future network transport must add authentication and authorization.
-- Read-only resources and human approval flows remain future work.
+- Read-only project resources are served over MCP; command grouping and human
+  approval flows remain future work.

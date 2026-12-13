@@ -42,7 +42,8 @@ Exit criteria: smooth preview of a multi-clip timeline with synchronized audio.
 
 ## Phase 3 — Editing depth
 
-- Ripple, roll, slip, and slide edits.
+- [x] Duplicate, ripple delete, and source slip edits.
+- [ ] Ripple trim, roll, and slide edits.
 - Transitions and keyframes.
 - Multi-selection and clipboard operations.
 - Markers, in/out points, and snapping.
@@ -70,7 +71,8 @@ Exit criteria: smooth preview of a multi-clip timeline with synchronized audio.
 
 - [x] Ship a standalone MCP server binary over stdio (see ADR 0009).
 - [x] Expose the command tools and project open/save tools.
-- [ ] Expose read-only resources for project inspection.
+- [x] Expose read-only resources for project inspection.
+- [x] Expose undo and redo tools.
 - [ ] Add operation grouping and human approval flows.
 - [ ] Add subtitle generation, rough-cut assistance, and media organisation as
   optional services, not core dependencies.

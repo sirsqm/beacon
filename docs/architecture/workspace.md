@@ -69,19 +69,20 @@ the `FrameRenderer` trait. `plan_frame` is pure and testable.
 ### `beacon-command`
 
 `Command` enum, `CommandResult`, `CommandError`, and `Editor` with snapshot-based
-undo/redo. This is the only supported editing mutation path.
+undo/redo. Timeline operations include split, trim, move, duplicate, ripple
+delete, and source slip. This is the only supported editing mutation path.
 
 ### `beacon-ai`
 
 MCP protocol constants, `ToolDescriptor`, `ToolResponse`, `tool_catalog`,
 `server_manifest`, `project_snapshot`, and `execute_tool`. It translates JSON
-tool calls into commands.
+tool calls into commands and exposes undo/redo tools.
 
 ### `beacon-mcp`
 
 Standalone MCP stdio server. It owns one `Editor` session, negotiates a protocol
-revision, advertises the `beacon-ai` catalog, and executes tool calls. It has no
-UI, network listener, or shell access.
+revision, advertises the `beacon-ai` catalog, serves read-only project resources,
+and executes tool calls. It has no UI, network listener, or shell access.
 
 ### `beacon-ui`
 

@@ -30,19 +30,21 @@ GPU compositing, and export encoding are not implemented yet.
 ## What works today
 
 - A Cargo workspace with explicit crate boundaries and a dependency-safe graph.
-- Frame-accurate time, typed identifiers, and validated timeline edits.
+- Frame-accurate time, typed identifiers, and validated timeline edits,
+  including split, trim, move, duplicate, ripple delete, and source slip.
 - Project documents with versioned JSON serialization, round-trip tests, and
   media paths that stay portable when media lives under the project directory.
 - A structured command layer with validation, structured results, and undo/redo.
 - An MCP-ready tool catalog, JSON command bridge, and standalone `beacon-mcp`
-  stdio server with project open/save tools.
+  stdio server with project open/save, undo/redo, and read-only resources.
 - Real media import through an FFmpeg sidecar: probing, metadata, thumbnails,
   waveform peaks, decoded preview frames, and background worker execution.
 - Native open/save/import file dialogs.
 - A native desktop shell built with `eframe`/`egui` and `wgpu`:
   media bin with thumbnails and waveforms, preview of decoded frames at the
   playhead, inspector, effect controls, and an interactive timeline with
-  scrubbing, selection, splitting, trimming, and track controls.
+  scrubbing, selection, splitting, trimming, duplication, ripple deletion,
+  source slipping, and track controls.
 - Formatting, linting, documentation, test, and cross-platform CI configuration.
 
 ## Not implemented yet
@@ -86,7 +88,7 @@ on the UI, and the UI does not own editing state. Every editing mutation is a
 | `beacon-effects` | Effect definitions, parameter schemas, registry |
 | `beacon-media` | Media metadata, probing, thumbnails, preview frames, waveforms, decoder traits, worker |
 | `beacon-audio` | Audio formats, buffers, gain, deterministic mixing |
-| `beacon-timeline` | Tracks, clips, overlap validation, trim/split/move operations |
+| `beacon-timeline` | Tracks, clips, overlap validation, trim/split/move/duplicate/ripple/slip operations |
 | `beacon-project` | Project settings, document model, versioned JSON persistence |
 | `beacon-render` | Frame planning, preview quality, renderer interface |
 | `beacon-export` | Export presets, container/codec validation, job lifecycle |
@@ -159,8 +161,12 @@ tool catalog and `beacon-mcp` serves it over the Model Context Protocol:
 - `beacon_get_project` — read-only project snapshot.
 - `beacon_list_commands` — discover supported editing commands.
 - `beacon_execute_command` — apply one validated, undoable command.
+- `beacon_undo` / `beacon_redo` — navigate the editing history.
 - `beacon_open_project` — load a project file.
 - `beacon_save_project` — save the current project.
+
+Read-only MCP resources expose `beacon://project`, `beacon://timeline`,
+`beacon://media`, and `beacon://commands` for inspection without a tool call.
 
 The desktop UI and MCP clients share the same serializable editing commands;
 project open and save are session operations. See

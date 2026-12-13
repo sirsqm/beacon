@@ -15,7 +15,7 @@ sequenceDiagram
     participant Project as beacon-project
 
     Agent->>MCP: initialize
-    MCP-->>Agent: protocol version + tool capability
+    MCP-->>Agent: protocol version + tool/resource capabilities
     Agent->>MCP: tools/list
     MCP-->>Agent: tool catalog
     Agent->>MCP: tools/call beacon_execute_command
@@ -33,17 +33,21 @@ editing. Project open and save are session operations, not editing commands.
 
 ## Tool catalog
 
-`beacon_ai::tool_catalog()` returns five tools:
+`beacon_ai::tool_catalog()` returns seven tools:
 
 | Tool | Purpose |
 | --- | --- |
 | `beacon_get_project` | Read-only snapshot of settings, tracks, clips, effects, media |
 | `beacon_list_commands` | Discover supported command names |
 | `beacon_execute_command` | Apply one validated, undoable command |
+| `beacon_undo` | Undo the most recent command |
+| `beacon_redo` | Redo the most recently undone command |
 | `beacon_open_project` | Load a project file and replace the editor session |
 | `beacon_save_project` | Save the current project to a file |
 
-`beacon-mcp` advertises this catalog over stdio. See
+`beacon-mcp` also exposes read-only resources for `beacon://project`,
+`beacon://timeline`, `beacon://media`, and `beacon://commands`. Resources return
+project-derived JSON without consuming a tool call. See
 [MCP server](mcp-server.md) for transport and client configuration.
 
 ## Command payload

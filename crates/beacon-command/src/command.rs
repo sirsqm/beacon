@@ -83,6 +83,31 @@ pub enum Command {
         /// Clip to remove.
         clip_id: ClipId,
     },
+    /// Removes a clip and closes its duration by shifting later clips left.
+    RippleDeleteClip {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to remove.
+        clip_id: ClipId,
+    },
+    /// Duplicates a clip at a new timeline start frame.
+    DuplicateClip {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to duplicate.
+        clip_id: ClipId,
+        /// Timeline start for the copy.
+        new_start: Frame,
+    },
+    /// Moves a clip's source offset without moving it on the timeline.
+    SlipClip {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to slip.
+        clip_id: ClipId,
+        /// Signed source-frame offset.
+        delta: i64,
+    },
     /// Moves a clip on its current track.
     MoveClip {
         /// Track containing the clip.
@@ -239,6 +264,9 @@ pub const COMMAND_NAMES: &[&str] = &[
     "set_track_locked",
     "add_clip",
     "remove_clip",
+    "ripple_delete_clip",
+    "duplicate_clip",
+    "slip_clip",
     "move_clip",
     "move_clip_to_track",
     "split_clip",
@@ -267,6 +295,9 @@ impl Command {
             Self::SetTrackLocked { .. } => "set_track_locked",
             Self::AddClip { .. } => "add_clip",
             Self::RemoveClip { .. } => "remove_clip",
+            Self::RippleDeleteClip { .. } => "ripple_delete_clip",
+            Self::DuplicateClip { .. } => "duplicate_clip",
+            Self::SlipClip { .. } => "slip_clip",
             Self::MoveClip { .. } => "move_clip",
             Self::MoveClipToTrack { .. } => "move_clip_to_track",
             Self::SplitClip { .. } => "split_clip",
@@ -295,6 +326,13 @@ impl Command {
             Self::SetTrackLocked { .. } => "Lock or unlock a track against edits.",
             Self::AddClip { .. } => "Add a media clip to a track.",
             Self::RemoveClip { .. } => "Remove a clip from a track.",
+            Self::RippleDeleteClip { .. } => {
+                "Remove a clip and shift later clips left to close its duration."
+            },
+            Self::DuplicateClip { .. } => "Duplicate a clip at a new timeline start frame.",
+            Self::SlipClip { .. } => {
+                "Shift a clip's source offset without changing its timeline position."
+            },
             Self::MoveClip { .. } => "Move a clip to a new start frame on its track.",
             Self::MoveClipToTrack { .. } => "Move a clip to another track.",
             Self::SplitClip { .. } => "Split a clip at a frame.",
@@ -393,6 +431,77 @@ impl Command {
                     CommandResult::new(format!("Removed clip {:?}", clip.name()))
                         .removed(EntityRef::Clip(*clip_id)),
                 )
+            },
+            Self::RippleDeleteClip { track_id, clip_id } => {
+                let clip = project
+                    .timeline_mut()
+                    .ripple_delete_clip(*track_id, *clip_id)?;
+                Ok(
+                    CommandResult::new(format!("Ripple-deleted clip {:?}", clip.name()))
+                        .removed(EntityRef::Clip(*clip_id)),
+                )
+            },
+            Self::DuplicateClip {
+                track_id,
+                clip_id,
+                new_start,
+            } => {
+                let duplicate = project
+                    .timeline_mut()
+                    .duplicate_clip(*track_id, *clip_id, *new_start)?;
+                Ok(
+                    CommandResult::new(format!("Duplicated clip at frame {}", new_start.get()))
+                        .created(EntityRef::Clip(duplicate)),
+                )
+            },
+            Self::SlipClip {
+                track_id,
+                clip_id,
+                delta,
+            } => {
+                let clip = project
+                    .timeline()
+                    .clip(*track_id, *clip_id)
+                    .ok_or(TimelineError::ClipNotFound(*clip_id))?;
+                let asset = project
+                    .media()
+                    .get(clip.asset_id())
+                    .ok_or(CommandError::AssetNotFound(clip.asset_id()))?;
+                let target = i128::from(clip.source_start().get()) + i128::from(*delta);
+                if target < 0 {
+                    let shortfall = u64::try_from(-target).unwrap_or(u64::MAX);
+                    return Err(CommandError::SourceRangeUnderflow {
+                        shortfall: Frame::new(shortfall),
+                    });
+                }
+                let new_source_start = u64::try_from(target).map_err(|_| {
+                    CommandError::Invalid("slip offset exceeds the frame range".to_owned())
+                })?;
+                let new_source_start = Frame::new(new_source_start);
+                let requested = new_source_start
+                    .get()
+                    .checked_add(clip.range().duration().get())
+                    .map(Frame::new)
+                    .ok_or_else(|| {
+                        CommandError::Invalid(
+                            "slip source range exceeds the frame range".to_owned(),
+                        )
+                    })?;
+                if let Some(available) = asset.duration()
+                    && requested > available
+                {
+                    return Err(CommandError::SourceRangeExceeded {
+                        requested,
+                        available,
+                    });
+                }
+                project
+                    .timeline_mut()
+                    .slip_clip(*track_id, *clip_id, new_source_start)?;
+                Ok(CommandResult::new(format!(
+                    "Slipped clip source to frame {}",
+                    new_source_start.get()
+                )))
             },
             Self::MoveClip {
                 track_id,

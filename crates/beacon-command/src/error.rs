@@ -36,10 +36,10 @@ pub enum CommandError {
         /// Exclusive source end frame available.
         available: Frame,
     },
-    /// A trim would move the clip before the start of its source asset.
-    #[error("trim needs {shortfall} source frames before the start of the asset")]
+    /// A trim or slip would move before the start of its source asset.
+    #[error("edit needs {shortfall} source frames before the start of the asset")]
     SourceRangeUnderflow {
-        /// Number of source frames the trim would move before frame zero.
+        /// Number of source frames the edit would move before frame zero.
         shortfall: Frame,
     },
     /// A media asset cannot be placed on the destination track kind.

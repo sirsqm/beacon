@@ -271,6 +271,76 @@ impl Timeline {
         Ok(())
     }
 
+    /// Duplicates a clip at a new timeline start frame.
+    ///
+    /// The copy receives a new clip identifier, a `(copy)` name suffix, and the
+    /// same source range, effects, and enabled state.
+    pub fn duplicate_clip(
+        &mut self,
+        track_id: TrackId,
+        clip_id: ClipId,
+        new_start: Frame,
+    ) -> Result<ClipId, TimelineError> {
+        let index = self.track_index(track_id)?;
+        if self.tracks[index].locked() {
+            return Err(TimelineError::TrackLocked(track_id));
+        }
+        let clip_index = self.tracks[index].clip_index(clip_id)?;
+        let source = &self.tracks[index].clips[clip_index];
+        let mut duplicate = Clip::new(
+            source.asset_id(),
+            format!("{} (copy)", source.name()),
+            TimeRange::new(new_start, source.range().duration()),
+            source.source_start(),
+        )?;
+        for effect in source.effects() {
+            duplicate.add_effect(effect.clone())?;
+        }
+        duplicate.set_enabled(source.enabled());
+        let duplicate_id = duplicate.id();
+        self.tracks[index].add_clip(duplicate)?;
+        Ok(duplicate_id)
+    }
+
+    /// Removes a clip and closes its duration by shifting later clips left.
+    ///
+    /// Clips that start before the removed clip are unchanged. Clips at or after
+    /// the removed clip's end move left by the removed duration.
+    pub fn ripple_delete_clip(
+        &mut self,
+        track_id: TrackId,
+        clip_id: ClipId,
+    ) -> Result<Clip, TimelineError> {
+        let index = self.track_index(track_id)?;
+        if self.tracks[index].locked() {
+            return Err(TimelineError::TrackLocked(track_id));
+        }
+        let clip_index = self.tracks[index].clip_index(clip_id)?;
+        let removed = self.tracks[index].clips.remove(clip_index);
+        let removed_end = removed.range().end();
+        let shift = removed.range().duration();
+        for clip in &mut self.tracks[index].clips {
+            if clip.range().start() >= removed_end {
+                let new_start = clip.range().start().saturating_sub(shift);
+                clip.set_range(TimeRange::new(new_start, clip.range().duration()));
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Moves a clip's source offset without changing its timeline range.
+    pub fn slip_clip(
+        &mut self,
+        track_id: TrackId,
+        clip_id: ClipId,
+        new_source_start: Frame,
+    ) -> Result<(), TimelineError> {
+        let track = self.track_mut(track_id)?;
+        ensure_unlocked(track)?;
+        track.clip_mut(clip_id)?.set_source_start(new_source_start);
+        Ok(())
+    }
+
     /// Renames a clip.
     pub fn rename_clip(
         &mut self,
@@ -558,6 +628,61 @@ mod tests {
             Err(TimelineError::TrimOutOfSource { requested, available })
                 if requested == Frame::new(10) && available == Frame::ZERO
         ));
+    }
+
+    #[test]
+    fn duplicate_preserves_source_range_and_name() {
+        let (mut timeline, track, clip_id) = timeline_with_clip();
+        let duplicate = timeline
+            .duplicate_clip(track, clip_id, Frame::new(200))
+            .expect("duplicate");
+        let original = timeline.clip(track, clip_id).expect("original");
+        let copy = timeline.clip(track, duplicate).expect("copy");
+        assert_ne!(original.id(), copy.id());
+        assert_eq!(copy.name(), "clip (copy)");
+        assert_eq!(
+            copy.range(),
+            TimeRange::new(Frame::new(200), Frame::new(100))
+        );
+        assert_eq!(copy.source_start(), original.source_start());
+    }
+
+    #[test]
+    fn ripple_delete_closes_the_removed_duration() {
+        let (mut timeline, track, first) = timeline_with_clip();
+        let second = Clip::new(
+            AssetId::new(),
+            "second",
+            TimeRange::new(Frame::new(200), Frame::new(50)),
+            Frame::ZERO,
+        )
+        .expect("clip");
+        let second_id = timeline.add_clip(track, second).expect("add second");
+        timeline
+            .ripple_delete_clip(track, first)
+            .expect("ripple delete");
+        assert!(timeline.clip(track, first).is_none());
+        assert_eq!(
+            timeline
+                .clip(track, second_id)
+                .expect("second")
+                .range()
+                .start(),
+            Frame::new(100)
+        );
+        assert_eq!(timeline.duration(), Frame::new(150));
+    }
+
+    #[test]
+    fn slip_changes_only_the_source_offset() {
+        let (mut timeline, track, clip_id) = timeline_with_clip();
+        let before = timeline.clip(track, clip_id).expect("clip").range();
+        timeline
+            .slip_clip(track, clip_id, Frame::new(80))
+            .expect("slip");
+        let clip = timeline.clip(track, clip_id).expect("clip");
+        assert_eq!(clip.source_start(), Frame::new(80));
+        assert_eq!(clip.range(), before);
     }
 
     #[test]

@@ -8,7 +8,7 @@ replaceable boundaries for UI, media I/O, rendering, audio, and export.
 - Keep project data and editing rules independent of the UI toolkit.
 - Make every edit explicit, validated, serializable, and undoable.
 - Allow media, render, audio, and export backends to evolve independently.
-- Support AI agents through a stable command and MCP tool surface.
+- Support AI agents through a stable command, tool, and resource surface.
 - Prefer frame-accurate integer time and typed identifiers over ad-hoc values.
 
 ## Layering
