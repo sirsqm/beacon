@@ -389,6 +389,14 @@ mod tests {
             .timeline_mut()
             .add_marker(Marker::new(Frame::new(45), "Intro", MarkerColor::Green).expect("marker"))
             .expect("marker");
+        project
+            .timeline_mut()
+            .set_in_point(Frame::new(12))
+            .expect("in point");
+        project
+            .timeline_mut()
+            .set_out_point(Frame::new(72))
+            .expect("out point");
         let json = project.to_json().expect("serialize");
         let decoded = Project::from_json(&json).expect("deserialize");
         assert_eq!(project, decoded);
@@ -409,6 +417,7 @@ mod tests {
         }"#;
         let project = Project::from_json(json).expect("legacy project");
         assert!(project.timeline().markers().is_empty());
+        assert!(project.timeline().work_range().is_none());
     }
 
     #[test]

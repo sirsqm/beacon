@@ -1,6 +1,6 @@
 //! Interactive timeline painting and hit testing.
 
-use beacon_core::{ClipId, Frame, FrameRate, TrackId};
+use beacon_core::{ClipId, Frame, FrameRate, TimeRange, TrackId};
 use beacon_project::Project;
 use beacon_timeline::{Marker, MarkerColor, Track, TrackKind};
 use eframe::egui::{
@@ -104,10 +104,16 @@ pub(crate) fn show(
             painter.rect_filled(geometry.rect, CornerRadius::ZERO, TIMELINE_BG);
 
             paint_ruler(&painter, geometry, duration_seconds);
+            if let Some(range) = project.timeline().work_range() {
+                paint_work_range(&painter, geometry, range);
+            }
             for (index, track) in tracks.iter().enumerate() {
                 paint_track(&painter, geometry, index, track);
             }
             paint_markers(&painter, geometry, project.timeline().markers());
+            if let Some(range) = project.timeline().work_range() {
+                paint_work_range_edges(&painter, geometry, range);
+            }
             if let Some(drag) = drag
                 && let Some(pointer) = response
                     .hover_pos()
@@ -189,6 +195,55 @@ pub(crate) fn show(
             }
         });
     action
+}
+
+fn paint_work_range(painter: &egui::Painter, geometry: TimelineGeometry, range: TimeRange) {
+    let left = frame_x(range.start(), geometry).max(geometry.timeline_left);
+    let right = frame_x(range.end(), geometry).min(geometry.rect.right());
+    if right <= left {
+        return;
+    }
+    let rect = Rect::from_min_max(
+        pos2(left, geometry.rect.top() + RULER_HEIGHT),
+        pos2(right, geometry.rect.bottom()),
+    );
+    painter.rect_filled(rect, CornerRadius::ZERO, ACCENT.gamma_multiply(0.08));
+    painter.line_segment(
+        [
+            pos2(left, geometry.rect.top() + RULER_HEIGHT - 3.0),
+            pos2(right, geometry.rect.top() + RULER_HEIGHT - 3.0),
+        ],
+        Stroke::new(2.0, ACCENT.gamma_multiply(0.65)),
+    );
+}
+
+fn paint_work_range_edges(painter: &egui::Painter, geometry: TimelineGeometry, range: TimeRange) {
+    let top = geometry.rect.top() + RULER_HEIGHT;
+    for (frame, label, align) in [
+        (range.start(), "IN", Align2::LEFT_BOTTOM),
+        (range.end(), "OUT", Align2::RIGHT_BOTTOM),
+    ] {
+        let x = frame_x(frame, geometry);
+        if x < geometry.timeline_left - 1.0 || x > geometry.rect.right() + 1.0 {
+            continue;
+        }
+        painter.line_segment(
+            [pos2(x, top), pos2(x, geometry.rect.bottom())],
+            Stroke::new(1.0, ACCENT.gamma_multiply(0.8)),
+        );
+        painter.text(
+            pos2(x, top - 4.0),
+            align,
+            label,
+            FontId::proportional(9.0),
+            ACCENT,
+        );
+    }
+}
+
+fn frame_x(frame: Frame, geometry: TimelineGeometry) -> f32 {
+    geometry.timeline_left
+        + frame.as_seconds(geometry.frame_rate) as f32 * geometry.pixels_per_second
 }
 
 fn paint_markers(painter: &egui::Painter, geometry: TimelineGeometry, markers: &[Marker]) {

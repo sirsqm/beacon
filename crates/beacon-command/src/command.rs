@@ -96,6 +96,25 @@ pub enum Command {
         /// New colour.
         color: MarkerColor,
     },
+    /// Sets the timeline in point.
+    SetInPoint {
+        /// In point frame.
+        frame: Frame,
+    },
+    /// Sets the timeline out point.
+    SetOutPoint {
+        /// Out point frame.
+        frame: Frame,
+    },
+    /// Clears the timeline in and out points.
+    ClearInOut,
+    /// Deletes a frame range across unlocked tracks and closes the gap.
+    RippleDeleteRange {
+        /// Inclusive start frame.
+        start: Frame,
+        /// Exclusive end frame.
+        end: Frame,
+    },
     /// Adds a clip to a track.
     AddClip {
         /// Destination track.
@@ -302,6 +321,10 @@ pub const COMMAND_NAMES: &[&str] = &[
     "move_marker",
     "rename_marker",
     "set_marker_color",
+    "set_in_point",
+    "set_out_point",
+    "clear_in_out",
+    "ripple_delete_range",
     "add_clip",
     "remove_clip",
     "ripple_delete_clip",
@@ -338,6 +361,10 @@ impl Command {
             Self::MoveMarker { .. } => "move_marker",
             Self::RenameMarker { .. } => "rename_marker",
             Self::SetMarkerColor { .. } => "set_marker_color",
+            Self::SetInPoint { .. } => "set_in_point",
+            Self::SetOutPoint { .. } => "set_out_point",
+            Self::ClearInOut => "clear_in_out",
+            Self::RippleDeleteRange { .. } => "ripple_delete_range",
             Self::AddClip { .. } => "add_clip",
             Self::RemoveClip { .. } => "remove_clip",
             Self::RippleDeleteClip { .. } => "ripple_delete_clip",
@@ -374,6 +401,12 @@ impl Command {
             Self::MoveMarker { .. } => "Move a timeline marker to another frame.",
             Self::RenameMarker { .. } => "Rename a timeline marker.",
             Self::SetMarkerColor { .. } => "Change a timeline marker colour.",
+            Self::SetInPoint { .. } => "Set the timeline in point.",
+            Self::SetOutPoint { .. } => "Set the timeline out point.",
+            Self::ClearInOut => "Clear the timeline in and out points.",
+            Self::RippleDeleteRange { .. } => {
+                "Delete a frame range across unlocked tracks and close the gap."
+            },
             Self::AddClip { .. } => "Add a media clip to a track.",
             Self::RemoveClip { .. } => "Remove a clip from a track.",
             Self::RippleDeleteClip { .. } => {
@@ -478,6 +511,33 @@ impl Command {
                 Ok(CommandResult::new(format!(
                     "Set marker colour to {}",
                     color.label()
+                )))
+            },
+            Self::SetInPoint { frame } => {
+                project.timeline_mut().set_in_point(*frame)?;
+                Ok(CommandResult::new(format!(
+                    "Set in point at frame {}",
+                    frame.get()
+                )))
+            },
+            Self::SetOutPoint { frame } => {
+                project.timeline_mut().set_out_point(*frame)?;
+                Ok(CommandResult::new(format!(
+                    "Set out point at frame {}",
+                    frame.get()
+                )))
+            },
+            Self::ClearInOut => {
+                project.timeline_mut().clear_in_out();
+                Ok(CommandResult::new("Cleared in and out points"))
+            },
+            Self::RippleDeleteRange { start, end } => {
+                let affected = project.timeline_mut().ripple_delete_range(*start, *end)?;
+                Ok(CommandResult::new(format!(
+                    "Ripple-deleted range {}..{} and changed {} clips",
+                    start.get(),
+                    end.get(),
+                    affected.len()
                 )))
             },
             Self::AddClip {
@@ -809,6 +869,19 @@ mod tests {
         assert!(json.contains("\"command\":\"rename_project\""));
         let decoded: Command = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(command, decoded);
+    }
+
+    #[test]
+    fn range_commands_round_trip_through_json() {
+        let command = Command::RippleDeleteRange {
+            start: Frame::new(10),
+            end: Frame::new(40),
+        };
+        let json = serde_json::to_string(&command).expect("serialize");
+        assert!(json.contains("\"command\":\"ripple_delete_range\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(command, decoded);
+        assert_eq!(Command::ClearInOut.name(), "clear_in_out");
     }
 
     #[test]

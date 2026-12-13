@@ -32,7 +32,7 @@ GPU compositing, and export encoding are not implemented yet.
 - A Cargo workspace with explicit crate boundaries and a dependency-safe graph.
 - Frame-accurate time, typed identifiers, and validated timeline edits,
   including split, trim, move, duplicate, ripple delete, source slip, markers,
-  and clip-edge snapping.
+  in/out points, ripple range deletion, and clip-edge snapping.
 - Project documents with versioned JSON serialization, round-trip tests, and
   media paths that stay portable when media lives under the project directory.
 - A structured command layer with validation, structured results, and undo/redo.
@@ -45,8 +45,10 @@ GPU compositing, and export encoding are not implemented yet.
   media bin with thumbnails and waveforms, preview of decoded frames at the
   playhead, inspector, effect controls, and an interactive timeline with
   scrubbing, selection, dragging, splitting, trimming, duplication, ripple
-  deletion, source slipping, markers, snapping, and track controls.
-- Keyboard shortcuts for playback, navigation, editing, and markers.
+  deletion, source slipping, markers, in/out range selection, ripple range
+  deletion, snapping, and track controls.
+- Keyboard shortcuts for playback, navigation, editing, markers, and range
+  selection.
 - Formatting, linting, documentation, test, and cross-platform CI configuration.
 
 ## Not implemented yet
@@ -130,6 +132,11 @@ Drag a clip to move it. With **Snap** enabled, clip edges snap to the playhead,
 markers, and other clip edges. Press **M** to add a marker at the playhead and
 click a marker in the ruler to jump to it.
 
+Press **I** and **O** to mark the work-range in and out points. The timeline
+shades the range and labels its edges. **Shift+Delete** ripple-deletes the range
+on every unlocked track: fully covered clips are removed, edge clips are
+trimmed, clips spanning the range are split, and later clips close the gap.
+
 ### Keyboard shortcuts
 
 | Shortcut | Action |
@@ -140,6 +147,8 @@ click a marker in the ruler to jump to it.
 | `Home` | Jump to the start |
 | `,` / `.` | Previous / next marker |
 | `M` | Add a marker at the playhead |
+| `I` / `O` | Set the work-range in / out point |
+| `Shift+Delete` / `Shift+Backspace` | Ripple-delete the work range |
 | `S` | Split the selected clip at the playhead |
 | `Ctrl+D` | Duplicate the selected clip |
 | `Delete` / `Backspace` | Remove the selected clip |

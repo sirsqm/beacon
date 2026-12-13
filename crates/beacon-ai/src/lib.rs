@@ -389,6 +389,9 @@ pub fn project_snapshot(project: &Project) -> Value {
             "sample_rate": settings.sample_rate()
         },
         "duration": project.timeline().duration(),
+        "in_point": project.timeline().in_point(),
+        "out_point": project.timeline().out_point(),
+        "work_range": project.timeline().work_range(),
         "tracks": tracks,
         "markers": markers,
         "media": media
@@ -478,6 +481,32 @@ mod tests {
         assert_eq!(snapshot["markers"][0]["name"], "Intro");
         assert_eq!(snapshot["markers"][0]["frame"], 45);
         assert_eq!(snapshot["markers"][0]["color"], "green");
+    }
+
+    #[test]
+    fn project_snapshot_includes_work_range() {
+        let (mut editor, _) = editor();
+        execute_tool(
+            &mut editor,
+            "beacon_execute_command",
+            &json!({
+                "command": { "command": "set_in_point", "frame": 12 }
+            }),
+        )
+        .expect("set in");
+        execute_tool(
+            &mut editor,
+            "beacon_execute_command",
+            &json!({
+                "command": { "command": "set_out_point", "frame": 48 }
+            }),
+        )
+        .expect("set out");
+        let snapshot = project_snapshot(editor.project());
+        assert_eq!(snapshot["in_point"], 12);
+        assert_eq!(snapshot["out_point"], 48);
+        assert_eq!(snapshot["work_range"]["start"], 12);
+        assert_eq!(snapshot["work_range"]["duration"], 36);
     }
 
     #[test]

@@ -61,7 +61,9 @@ versioned and validated on load.
         "name": "Intro",
         "color": "blue"
       }
-    ]
+    ],
+    "in_point": 12,
+    "out_point": 72
   },
   "media": {
     "assets": [
@@ -105,10 +107,13 @@ JSON, while still supporting shared media elsewhere on disk.
 - Clip IDs and track IDs are unique across the project.
 - Marker IDs are unique, marker names are non-empty, and marker frames are
   unique. Markers are stored in frame order.
+- The optional `in_point` and `out_point` frames define the work range. When
+  both are present, the in point must be strictly before the out point. The
+  range is half-open: it includes the in point and excludes the out point.
 - Effect instance IDs are unique within a clip.
 - Clip source ranges may be checked against known asset duration by commands.
-- A timeline without a `markers` field loads with no markers, so projects written
-  before markers were introduced remain readable.
+- A timeline without `markers`, `in_point`, or `out_point` fields loads with no
+  markers and no work range, so older projects remain readable.
 
 ## Compatibility policy
 

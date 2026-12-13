@@ -191,6 +191,9 @@ impl McpServer {
                 let project = project_snapshot(self.editor.project());
                 json!({
                     "duration": project["duration"],
+                    "in_point": project["in_point"],
+                    "out_point": project["out_point"],
+                    "work_range": project["work_range"],
                     "tracks": project["tracks"],
                     "markers": project["markers"]
                 })
@@ -224,13 +227,13 @@ fn resource_catalog() -> Value {
         {
             "uri": PROJECT_RESOURCE,
             "name": "Project snapshot",
-            "description": "Settings, duration, tracks, clips, effects, and media.",
+            "description": "Settings, duration, work range, tracks, clips, effects, and media.",
             "mimeType": "application/json"
         },
         {
             "uri": TIMELINE_RESOURCE,
             "name": "Timeline",
-            "description": "Track and clip structure without media metadata.",
+            "description": "Track and clip structure plus in/out points, without media metadata.",
             "mimeType": "application/json"
         },
         {

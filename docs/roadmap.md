@@ -47,7 +47,7 @@ Exit criteria: smooth preview of a multi-clip timeline with synchronized audio.
 - Transitions and keyframes.
 - Multi-selection and clipboard operations.
 - [x] Timeline markers and clip-edge snapping.
-- [ ] In/out points and range editing.
+- [x] In/out points and ripple range deletion.
 - Compound clips or nested sequences.
 - Undo history UI and command grouping.
 

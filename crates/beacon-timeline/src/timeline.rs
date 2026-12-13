@@ -17,6 +17,10 @@ pub struct Timeline {
     tracks: Vec<Track>,
     #[serde(default)]
     markers: Vec<Marker>,
+    #[serde(default)]
+    in_point: Option<Frame>,
+    #[serde(default)]
+    out_point: Option<Frame>,
 }
 
 impl Timeline {
@@ -162,6 +166,64 @@ impl Timeline {
     ) -> Result<(), TimelineError> {
         self.marker_mut(id)?.set_color(color);
         Ok(())
+    }
+
+    /// Returns the timeline in point.
+    #[must_use]
+    pub const fn in_point(&self) -> Option<Frame> {
+        self.in_point
+    }
+
+    /// Returns the timeline out point.
+    #[must_use]
+    pub const fn out_point(&self) -> Option<Frame> {
+        self.out_point
+    }
+
+    /// Returns the active work range when both in and out points are set.
+    #[must_use]
+    pub fn work_range(&self) -> Option<TimeRange> {
+        match (self.in_point, self.out_point) {
+            (Some(start), Some(end)) if end > start => Some(TimeRange::new(
+                start,
+                Frame::new(end.get().saturating_sub(start.get())),
+            )),
+            _ => None,
+        }
+    }
+
+    /// Sets the in point. The in point must precede an existing out point.
+    pub fn set_in_point(&mut self, frame: Frame) -> Result<(), TimelineError> {
+        if let Some(out_point) = self.out_point
+            && frame >= out_point
+        {
+            return Err(TimelineError::InvalidInOut {
+                in_point: frame,
+                out_point,
+            });
+        }
+        self.in_point = Some(frame);
+        Ok(())
+    }
+
+    /// Sets the out point. The out point must follow an existing in point.
+    pub fn set_out_point(&mut self, frame: Frame) -> Result<(), TimelineError> {
+        if let Some(in_point) = self.in_point
+            && frame <= in_point
+        {
+            return Err(TimelineError::InvalidInOut {
+                in_point,
+                out_point: frame,
+            });
+        }
+        self.out_point = Some(frame);
+        Ok(())
+    }
+
+    /// Clears both the in and out points.
+    pub fn clear_in_out(&mut self) {
+        self.in_point = None;
+        self.out_point = None;
     }
 
     /// Adds a clip to a track.
@@ -400,6 +462,88 @@ impl Timeline {
         Ok(removed)
     }
 
+    /// Deletes a frame range across unlocked tracks and closes the gap.
+    ///
+    /// Clips fully inside the range are removed. Clips that overlap an edge are
+    /// trimmed. A clip spanning the whole range is split into a head and a tail.
+    /// Clips after the range shift left by the range duration.
+    pub fn ripple_delete_range(
+        &mut self,
+        start: Frame,
+        end: Frame,
+    ) -> Result<Vec<ClipId>, TimelineError> {
+        if end <= start {
+            return Err(TimelineError::EmptyRange);
+        }
+        let shift = end.saturating_sub(start);
+        let mut affected = Vec::new();
+        for track in &mut self.tracks {
+            if track.locked() {
+                continue;
+            }
+            let mut next = Vec::with_capacity(track.clips.len() + 1);
+            for clip in track.clips.drain(..) {
+                let clip_range = clip.range();
+                if clip_range.end() <= start {
+                    next.push(clip);
+                } else if clip_range.start() >= end {
+                    let mut clip = clip;
+                    clip.set_range(TimeRange::new(
+                        clip_range.start().saturating_sub(shift),
+                        clip_range.duration(),
+                    ));
+                    affected.push(clip.id());
+                    next.push(clip);
+                } else if clip_range.start() < start && clip_range.end() <= end {
+                    let mut clip = clip;
+                    clip.set_range(TimeRange::new(
+                        clip_range.start(),
+                        start.saturating_sub(clip_range.start()),
+                    ));
+                    affected.push(clip.id());
+                    next.push(clip);
+                } else if clip_range.start() >= start && clip_range.end() > end {
+                    let mut clip = clip;
+                    clip.set_source_start(
+                        clip.source_start()
+                            .saturating_add(end.saturating_sub(clip_range.start())),
+                    );
+                    clip.set_range(TimeRange::new(start, clip_range.end().saturating_sub(end)));
+                    affected.push(clip.id());
+                    next.push(clip);
+                } else if clip_range.start() < start && clip_range.end() > end {
+                    let right_source = clip
+                        .source_start()
+                        .saturating_add(end.saturating_sub(clip_range.start()));
+                    let mut right = Clip::new(
+                        clip.asset_id(),
+                        format!("{} (split)", clip.name()),
+                        TimeRange::new(start, clip_range.end().saturating_sub(end)),
+                        right_source,
+                    )?;
+                    for effect in clip.effects() {
+                        right.add_effect(effect.clone())?;
+                    }
+                    right.set_enabled(clip.enabled());
+                    let mut left = clip;
+                    left.set_range(TimeRange::new(
+                        clip_range.start(),
+                        start.saturating_sub(clip_range.start()),
+                    ));
+                    affected.push(left.id());
+                    affected.push(right.id());
+                    next.push(left);
+                    next.push(right);
+                } else {
+                    affected.push(clip.id());
+                }
+            }
+            track.clips = next;
+            track.sort_clips();
+        }
+        Ok(affected)
+    }
+
     /// Moves a clip's source offset without changing its timeline range.
     pub fn slip_clip(
         &mut self,
@@ -557,6 +701,14 @@ impl Timeline {
                     }
                 }
             }
+        }
+        if let (Some(in_point), Some(out_point)) = (self.in_point, self.out_point)
+            && in_point >= out_point
+        {
+            return Err(TimelineError::InvalidInOut {
+                in_point,
+                out_point,
+            });
         }
         let mut marker_ids = HashSet::new();
         let mut marker_frames = HashSet::new();
@@ -855,6 +1007,184 @@ mod tests {
             Err(TimelineError::UnsortedMarkers { previous, current })
                 if previous == Frame::new(100) && current == Frame::new(50)
         ));
+    }
+
+    #[test]
+    fn validate_rejects_invalid_in_out_points_from_deserialized_data() {
+        let mut timeline = Timeline::new();
+        timeline.in_point = Some(Frame::new(50));
+        timeline.out_point = Some(Frame::new(40));
+        assert!(matches!(
+            timeline.validate(),
+            Err(TimelineError::InvalidInOut { .. })
+        ));
+    }
+
+    #[test]
+    fn in_out_points_define_the_work_range() {
+        let mut timeline = Timeline::new();
+        assert!(timeline.work_range().is_none());
+        timeline.set_in_point(Frame::new(10)).expect("in point");
+        timeline.set_out_point(Frame::new(40)).expect("out point");
+        assert_eq!(
+            timeline.work_range(),
+            Some(TimeRange::new(Frame::new(10), Frame::new(30)))
+        );
+        assert!(matches!(
+            timeline.set_in_point(Frame::new(40)),
+            Err(TimelineError::InvalidInOut { .. })
+        ));
+        assert!(matches!(
+            timeline.set_out_point(Frame::new(10)),
+            Err(TimelineError::InvalidInOut { .. })
+        ));
+        timeline.clear_in_out();
+        assert!(timeline.in_point().is_none());
+        assert!(timeline.out_point().is_none());
+        assert!(timeline.work_range().is_none());
+    }
+
+    #[test]
+    fn ripple_delete_range_splits_spanning_clips_and_closes_gaps() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        let first = add_test_clip(&mut timeline, track, "first", 0, 20, 100);
+        let spanning = add_test_clip(&mut timeline, track, "spanning", 30, 40, 200);
+        let after = add_test_clip(&mut timeline, track, "after", 70, 20, 300);
+        let last = add_test_clip(&mut timeline, track, "last", 100, 10, 400);
+
+        let affected = timeline
+            .ripple_delete_range(Frame::new(40), Frame::new(60))
+            .expect("delete range");
+
+        assert_eq!(
+            timeline.clip(track, first).expect("first").range(),
+            TimeRange::new(Frame::ZERO, Frame::new(20))
+        );
+        assert_eq!(
+            timeline.clip(track, spanning).expect("spanning").range(),
+            TimeRange::new(Frame::new(30), Frame::new(10))
+        );
+        assert_eq!(
+            timeline.clip(track, after).expect("after").range(),
+            TimeRange::new(Frame::new(50), Frame::new(20))
+        );
+        assert_eq!(
+            timeline.clip(track, last).expect("last").range(),
+            TimeRange::new(Frame::new(80), Frame::new(10))
+        );
+        assert_eq!(affected.len(), 4);
+        assert!(affected.contains(&spanning));
+        assert!(affected.contains(&after));
+        assert!(affected.contains(&last));
+
+        let tail = timeline
+            .tracks()
+            .iter()
+            .flat_map(|track| track.clips())
+            .find(|clip| clip.range() == TimeRange::new(Frame::new(40), Frame::new(10)))
+            .expect("split tail");
+        assert_eq!(tail.source_start(), Frame::new(230));
+        timeline.validate().expect("valid timeline");
+    }
+
+    #[test]
+    fn ripple_delete_range_handles_edges_and_fully_covered_clips() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        let kept = add_test_clip(&mut timeline, track, "kept", 0, 5, 100);
+        let head = add_test_clip(&mut timeline, track, "head", 5, 7, 200);
+        let removed = add_test_clip(&mut timeline, track, "removed", 12, 6, 300);
+        let tail = add_test_clip(&mut timeline, track, "tail", 18, 7, 400);
+        let shifted = add_test_clip(&mut timeline, track, "shifted", 25, 10, 500);
+
+        let affected = timeline
+            .ripple_delete_range(Frame::new(10), Frame::new(20))
+            .expect("delete range");
+
+        assert_eq!(
+            timeline.clip(track, kept).expect("kept").range(),
+            TimeRange::new(Frame::ZERO, Frame::new(5))
+        );
+        assert_eq!(
+            timeline.clip(track, head).expect("head").range(),
+            TimeRange::new(Frame::new(5), Frame::new(5))
+        );
+        assert!(timeline.clip(track, removed).is_none());
+        assert_eq!(
+            timeline.clip(track, tail).expect("tail").range(),
+            TimeRange::new(Frame::new(10), Frame::new(5))
+        );
+        assert_eq!(
+            timeline.clip(track, tail).expect("tail").source_start(),
+            Frame::new(402)
+        );
+        assert_eq!(
+            timeline.clip(track, shifted).expect("shifted").range(),
+            TimeRange::new(Frame::new(15), Frame::new(10))
+        );
+        assert_eq!(affected.len(), 4);
+        assert!(affected.contains(&removed));
+        timeline.validate().expect("valid timeline");
+    }
+
+    #[test]
+    fn ripple_delete_range_skips_locked_tracks() {
+        let mut timeline = Timeline::new();
+        let video = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("video track");
+        let audio = timeline
+            .add_track("Audio 1", TrackKind::Audio)
+            .expect("audio track");
+        let locked_clip = add_test_clip(&mut timeline, video, "locked", 0, 100, 0);
+        let audio_clip = add_test_clip(&mut timeline, audio, "audio", 0, 100, 0);
+        timeline.set_track_locked(video, true).expect("lock");
+
+        let affected = timeline
+            .ripple_delete_range(Frame::ZERO, Frame::new(10))
+            .expect("delete range");
+
+        assert_eq!(
+            timeline.clip(video, locked_clip).expect("locked").range(),
+            TimeRange::new(Frame::ZERO, Frame::new(100))
+        );
+        assert_eq!(
+            timeline.clip(audio, audio_clip).expect("audio").range(),
+            TimeRange::new(Frame::ZERO, Frame::new(90))
+        );
+        assert_eq!(affected, vec![audio_clip]);
+    }
+
+    #[test]
+    fn ripple_delete_range_rejects_empty_ranges() {
+        let mut timeline = Timeline::new();
+        assert!(matches!(
+            timeline.ripple_delete_range(Frame::new(10), Frame::new(10)),
+            Err(TimelineError::EmptyRange)
+        ));
+    }
+
+    fn add_test_clip(
+        timeline: &mut Timeline,
+        track: TrackId,
+        name: &str,
+        start: u64,
+        duration: u64,
+        source_start: u64,
+    ) -> ClipId {
+        let clip = Clip::new(
+            AssetId::new(),
+            name,
+            TimeRange::new(Frame::new(start), Frame::new(duration)),
+            Frame::new(source_start),
+        )
+        .expect("clip");
+        timeline.add_clip(track, clip).expect("add clip")
     }
 
     #[test]

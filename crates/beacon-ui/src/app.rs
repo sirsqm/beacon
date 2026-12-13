@@ -212,6 +212,33 @@ impl BeaconApp {
         self.apply(Command::RemoveMarker { marker_id });
     }
 
+    fn set_in_point(&mut self) {
+        self.apply(Command::SetInPoint {
+            frame: self.playhead,
+        });
+    }
+
+    fn set_out_point(&mut self) {
+        self.apply(Command::SetOutPoint {
+            frame: self.playhead,
+        });
+    }
+
+    fn clear_in_out(&mut self) {
+        self.apply(Command::ClearInOut);
+    }
+
+    fn ripple_delete_range(&mut self) {
+        let Some(range) = self.editor.project().timeline().work_range() else {
+            self.status = "Set both in and out points before deleting a range.".to_owned();
+            return;
+        };
+        self.apply(Command::RippleDeleteRange {
+            start: range.start(),
+            end: range.end(),
+        });
+    }
+
     fn jump_to_previous_marker(&mut self) {
         if let Some(marker) = self
             .editor
@@ -632,11 +659,14 @@ impl BeaconApp {
             right,
             delete,
             backspace,
+            delete_range,
             undo,
             redo,
             split,
             duplicate,
             marker,
+            set_in,
+            set_out,
             previous_marker,
             next_marker,
             home,
@@ -648,8 +678,11 @@ impl BeaconApp {
                 input.key_pressed(egui::Key::Space),
                 input.key_pressed(egui::Key::ArrowLeft),
                 input.key_pressed(egui::Key::ArrowRight),
-                input.key_pressed(egui::Key::Delete),
-                input.key_pressed(egui::Key::Backspace),
+                !shift && input.key_pressed(egui::Key::Delete),
+                !shift && input.key_pressed(egui::Key::Backspace),
+                shift
+                    && (input.key_pressed(egui::Key::Delete)
+                        || input.key_pressed(egui::Key::Backspace)),
                 command && !shift && input.key_pressed(egui::Key::Z),
                 command
                     && ((shift && input.key_pressed(egui::Key::Z))
@@ -657,6 +690,8 @@ impl BeaconApp {
                 !command && input.key_pressed(egui::Key::S),
                 command && input.key_pressed(egui::Key::D),
                 !command && input.key_pressed(egui::Key::M),
+                !command && input.key_pressed(egui::Key::I),
+                !command && input.key_pressed(egui::Key::O),
                 !command && input.key_pressed(egui::Key::Comma),
                 !command && input.key_pressed(egui::Key::Period),
                 input.key_pressed(egui::Key::Home),
@@ -716,8 +751,17 @@ impl BeaconApp {
                 clip_id: selection.clip_id,
             });
         }
+        if delete_range {
+            self.ripple_delete_range();
+        }
         if marker {
             self.add_marker_at_playhead();
+        }
+        if set_in {
+            self.set_in_point();
+        }
+        if set_out {
+            self.set_out_point();
         }
         if previous_marker {
             self.jump_to_previous_marker();
@@ -1170,6 +1214,15 @@ impl BeaconApp {
                 "Duration  {}",
                 self.timecode(project.timeline().duration())
             ));
+            if let Some(range) = project.timeline().work_range() {
+                ui.label(format!(
+                    "Work range  {} → {}",
+                    self.timecode(range.start()),
+                    self.timecode(range.end())
+                ));
+            } else {
+                ui.label("Work range  not set");
+            }
             ui.label(format!("Media  {} assets", project.media().len()));
             ui.separator();
             ui.label(
@@ -1358,6 +1411,38 @@ impl BeaconApp {
             {
                 self.jump_to_next_marker();
             }
+            ui.separator();
+            if ui
+                .button("Mark in")
+                .on_hover_text("Set the work-range in point (I)")
+                .clicked()
+            {
+                self.set_in_point();
+            }
+            if ui
+                .button("Mark out")
+                .on_hover_text("Set the work-range out point (O)")
+                .clicked()
+            {
+                self.set_out_point();
+            }
+            let work_range = self.editor.project().timeline().work_range();
+            if ui
+                .add_enabled(work_range.is_some(), egui::Button::new("Clear range"))
+                .clicked()
+            {
+                self.clear_in_out();
+            }
+            if ui
+                .add_enabled(
+                    work_range.is_some(),
+                    egui::Button::new("Ripple delete range"),
+                )
+                .on_hover_text("Delete the in/out range on unlocked tracks (Shift+Delete)")
+                .clicked()
+            {
+                self.ripple_delete_range();
+            }
             ui.checkbox(&mut self.snap_enabled, "Snap");
             ui.separator();
             ui.label(RichText::new("Zoom").color(TEXT_DIM));
@@ -1538,6 +1623,26 @@ mod tests {
 
         app.remove_marker(marker_id);
         assert!(app.editor.project().timeline().markers().is_empty());
+    }
+
+    #[test]
+    fn in_out_and_ripple_range_commands_update_timeline() {
+        let mut app = test_app();
+        app.playhead = Frame::new(10);
+        app.set_in_point();
+        app.playhead = Frame::new(20);
+        app.set_out_point();
+        assert_eq!(
+            app.editor.project().timeline().work_range(),
+            Some(TimeRange::new(Frame::new(10), Frame::new(10)))
+        );
+        assert!(app.editor.can_undo());
+
+        app.clear_in_out();
+        assert!(app.editor.project().timeline().work_range().is_none());
+
+        app.ripple_delete_range();
+        assert!(app.status.contains("Set both in and out points"));
     }
 
     #[test]

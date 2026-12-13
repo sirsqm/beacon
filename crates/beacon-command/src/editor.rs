@@ -562,4 +562,61 @@ mod tests {
         assert!(editor.undo());
         assert!(editor.project().timeline().marker(marker_id).is_some());
     }
+
+    #[test]
+    fn in_out_and_range_commands_update_timeline_and_history() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        editor
+            .execute(&add_clip(asset_id, video_track))
+            .expect("add clip");
+        editor
+            .execute(&Command::SetInPoint {
+                frame: Frame::new(10),
+            })
+            .expect("in point");
+        editor
+            .execute(&Command::SetOutPoint {
+                frame: Frame::new(60),
+            })
+            .expect("out point");
+        assert_eq!(
+            editor.project().timeline().work_range(),
+            Some(TimeRange::new(Frame::new(10), Frame::new(50)))
+        );
+
+        editor
+            .execute(&Command::RippleDeleteRange {
+                start: Frame::new(10),
+                end: Frame::new(60),
+            })
+            .expect("delete range");
+        let clip = editor
+            .project()
+            .timeline()
+            .tracks()
+            .iter()
+            .flat_map(|track| track.clips())
+            .next()
+            .expect("clip");
+        assert_eq!(clip.range(), TimeRange::new(Frame::new(10), Frame::new(50)));
+        assert_eq!(clip.source_start(), Frame::new(50));
+
+        assert!(editor.undo());
+        let clip = editor
+            .project()
+            .timeline()
+            .tracks()
+            .iter()
+            .flat_map(|track| track.clips())
+            .next()
+            .expect("clip");
+        assert_eq!(
+            clip.range(),
+            TimeRange::new(Frame::new(10), Frame::new(100))
+        );
+        assert_eq!(clip.source_start(), Frame::ZERO);
+
+        editor.execute(&Command::ClearInOut).expect("clear range");
+        assert!(editor.project().timeline().work_range().is_none());
+    }
 }

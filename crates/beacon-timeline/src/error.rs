@@ -85,4 +85,15 @@ pub enum TimelineError {
     /// A marker name must not be empty.
     #[error("marker name must not be empty")]
     EmptyMarkerName,
+    /// The in point must precede the out point.
+    #[error("in point {in_point} must precede out point {out_point}")]
+    InvalidInOut {
+        /// In point frame.
+        in_point: Frame,
+        /// Out point frame.
+        out_point: Frame,
+    },
+    /// An edit range must contain at least one frame.
+    #[error("edit range must contain at least one frame")]
+    EmptyRange,
 }
