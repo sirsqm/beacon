@@ -407,6 +407,7 @@ version = "0.1.0"
 dependencies = [
  "beacon-command",
  "beacon-core",
+ "beacon-effects",
  "beacon-media",
  "beacon-project",
  "beacon-render",
@@ -509,6 +510,7 @@ name = "beacon-project"
 version = "0.1.0"
 dependencies = [
  "beacon-core",
+ "beacon-effects",
  "beacon-media",
  "beacon-timeline",
  "serde",

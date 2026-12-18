@@ -349,6 +349,7 @@ impl Project {
 mod tests {
     use super::*;
     use beacon_core::{AssetId, Frame, TimeRange};
+    use beacon_effects::{EffectInstance, EffectRegistry, EffectTypeId, Keyframe, ParameterValue};
     use beacon_media::MediaKind;
     use beacon_timeline::{Clip, Marker, MarkerColor};
 
@@ -384,7 +385,30 @@ mod tests {
             Frame::ZERO,
         )
         .expect("clip");
-        project.timeline_mut().add_clip(track, clip).expect("clip");
+        let clip_id = project.timeline_mut().add_clip(track, clip).expect("clip");
+        let definition = EffectRegistry::with_builtins()
+            .get(&EffectTypeId::new("opacity").expect("id"))
+            .expect("opacity")
+            .clone();
+        let mut effect = EffectInstance::from_definition(&definition);
+        effect
+            .set_keyframe(
+                &definition,
+                "amount",
+                Keyframe::new(Frame::ZERO, ParameterValue::Float(0.0)),
+            )
+            .expect("first keyframe");
+        effect
+            .set_keyframe(
+                &definition,
+                "amount",
+                Keyframe::new(Frame::new(60), ParameterValue::Float(1.0)),
+            )
+            .expect("second keyframe");
+        project
+            .timeline_mut()
+            .add_effect(track, clip_id, effect)
+            .expect("effect");
         project
             .timeline_mut()
             .add_marker(Marker::new(Frame::new(45), "Intro", MarkerColor::Green).expect("marker"))

@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use beacon_command::{Command, Editor};
 use beacon_core::{AssetId, ClipId, Frame, MarkerId, TimeRange, TrackId};
-use beacon_effects::{EffectInstance, EffectRegistry, ParameterKind, ParameterValue};
+use beacon_effects::{
+    EffectInstance, EffectRegistry, KeyframeInterpolation, ParameterKind, ParameterValue,
+};
 use beacon_media::{
     FfmpegSidecar, MediaAsset, MediaBackend, MediaError, MediaEvent, MediaJob, MediaKind,
     MediaWorker, PreviewFrameRequest, Thumbnail, WaveformPeaks,
@@ -63,6 +65,7 @@ pub(crate) struct BeaconApp {
     pending_preview: Option<PreviewFrameRequest>,
     playhead: Frame,
     playing: bool,
+    looping: bool,
     play_accumulator: f64,
     selected: Option<Selection>,
     drag: Option<ClipDrag>,
@@ -110,6 +113,7 @@ impl BeaconApp {
             pending_preview: None,
             playhead: Frame::ZERO,
             playing: false,
+            looping: false,
             play_accumulator: 0.0,
             selected: None,
             drag: None,
@@ -685,6 +689,39 @@ impl BeaconApp {
         }
     }
 
+    fn playback_bounds(&self) -> (Frame, Frame) {
+        let duration = self.editor.project().timeline().duration();
+        self.editor
+            .project()
+            .timeline()
+            .work_range()
+            .map_or((Frame::ZERO, duration), |range| {
+                let end = range.end().min(duration);
+                (range.start().min(end), end)
+            })
+    }
+
+    fn wrap_playback(&self, next: Frame) -> (Frame, bool) {
+        let (start, end) = self.playback_bounds();
+        if next >= end {
+            if self.looping && end > start {
+                (start, true)
+            } else {
+                (end, false)
+            }
+        } else {
+            (next, true)
+        }
+    }
+
+    fn toggle_playback(&mut self) {
+        let (start, end) = self.playback_bounds();
+        if !self.playing && (self.playhead < start || self.playhead >= end) {
+            self.playhead = start;
+        }
+        self.playing = !self.playing;
+    }
+
     fn advance_playback(&mut self, ctx: &egui::Context) {
         if !self.playing {
             return;
@@ -696,12 +733,11 @@ impl BeaconApp {
         if advance >= 1.0 {
             self.play_accumulator -= advance;
             let next = self.playhead.saturating_add(Frame::new(advance as u64));
-            let duration = self.editor.project().timeline().duration();
-            if next >= duration {
-                self.playhead = duration;
-                self.playing = false;
-            } else {
-                self.playhead = next;
+            let (playhead, playing) = self.wrap_playback(next);
+            self.playhead = playhead;
+            self.playing = playing;
+            if !playing {
+                self.play_accumulator = 0.0;
             }
         }
         ctx.request_repaint();
@@ -731,6 +767,7 @@ impl BeaconApp {
             set_out,
             roll,
             ripple_trim,
+            loop_toggle,
             previous_marker,
             next_marker,
             home,
@@ -758,6 +795,7 @@ impl BeaconApp {
                 !command && input.key_pressed(egui::Key::O),
                 !command && !shift && input.key_pressed(egui::Key::R),
                 !command && shift && input.key_pressed(egui::Key::R),
+                !command && input.key_pressed(egui::Key::L),
                 !command && input.key_pressed(egui::Key::Comma),
                 !command && input.key_pressed(egui::Key::Period),
                 input.key_pressed(egui::Key::Home),
@@ -776,10 +814,7 @@ impl BeaconApp {
             self.validate_selection();
         }
         if space {
-            if !self.playing && self.playhead >= self.editor.project().timeline().duration() {
-                self.playhead = Frame::ZERO;
-            }
-            self.playing = !self.playing;
+            self.toggle_playback();
         }
         if home {
             self.playhead = Frame::ZERO;
@@ -834,6 +869,9 @@ impl BeaconApp {
         }
         if ripple_trim {
             self.ripple_trim_selected();
+        }
+        if loop_toggle {
+            self.looping = !self.looping;
         }
         if previous_marker {
             self.jump_to_previous_marker();
@@ -957,10 +995,14 @@ impl BeaconApp {
                 .button(if self.playing { "Pause" } else { "Play" })
                 .clicked()
             {
-                if !self.playing && self.playhead >= self.editor.project().timeline().duration() {
-                    self.playhead = Frame::ZERO;
-                }
-                self.playing = !self.playing;
+                self.toggle_playback();
+            }
+            if ui
+                .selectable_label(self.looping, "Loop")
+                .on_hover_text("Loop playback within the work range (L)")
+                .clicked()
+            {
+                self.looping = !self.looping;
             }
             ui.label(
                 RichText::new(self.timecode(self.playhead))
@@ -1190,6 +1232,12 @@ impl BeaconApp {
             if data.effects.is_empty() {
                 ui.label(RichText::new("No effects on this clip.").color(TEXT_DIM));
             }
+            let source_frame = (self.playhead >= data.range.start()
+                && self.playhead < data.range.end())
+            .then(|| {
+                data.source_start
+                    .saturating_add(self.playhead.saturating_sub(data.range.start()))
+            });
             for effect in &data.effects {
                 let effect_id = effect.id();
                 let name = definitions
@@ -1234,19 +1282,112 @@ impl BeaconApp {
                                     _ => (parameter.label.clone(), -1.0, 1.0),
                                 },
                             );
-                        let mut current = *current;
-                        if ui
-                            .add(egui::Slider::new(&mut current, min..=max).text(label))
-                            .changed()
-                        {
-                            self.apply(Command::SetEffectParameter {
-                                track_id: data.track_id,
-                                clip_id: data.clip_id,
-                                effect_id,
-                                key: key.clone(),
-                                value: ParameterValue::Float(current),
-                            });
-                        }
+                        let keyframes = effect.keyframes_for(key);
+                        let active = source_frame.and_then(|frame| effect.keyframe_at(key, frame));
+                        let evaluated = source_frame.and_then(|frame| effect.value_at(key, frame));
+                        let mut current = match evaluated {
+                            Some(ParameterValue::Float(value)) => value,
+                            _ => *current,
+                        };
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(egui::Slider::new(&mut current, min..=max).text(label))
+                                .changed()
+                            {
+                                if let Some(frame) = source_frame
+                                    && (!keyframes.is_empty() || active.is_some())
+                                {
+                                    self.apply(Command::SetEffectKeyframe {
+                                        track_id: data.track_id,
+                                        clip_id: data.clip_id,
+                                        effect_id,
+                                        parameter: key.clone(),
+                                        frame,
+                                        value: ParameterValue::Float(current),
+                                        interpolation: active
+                                            .map_or(KeyframeInterpolation::Linear, |keyframe| {
+                                                keyframe.interpolation()
+                                            }),
+                                    });
+                                } else {
+                                    self.apply(Command::SetEffectParameter {
+                                        track_id: data.track_id,
+                                        clip_id: data.clip_id,
+                                        effect_id,
+                                        key: key.clone(),
+                                        value: ParameterValue::Float(current),
+                                    });
+                                }
+                            }
+                            if !keyframes.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("◆ {}", keyframes.len()))
+                                        .small()
+                                        .color(ACCENT),
+                                );
+                            }
+                            if let Some(frame) = source_frame {
+                                if active.is_some() {
+                                    if ui.small_button("Remove key").clicked() {
+                                        self.apply(Command::RemoveEffectKeyframe {
+                                            track_id: data.track_id,
+                                            clip_id: data.clip_id,
+                                            effect_id,
+                                            parameter: key.clone(),
+                                            frame,
+                                        });
+                                    }
+                                } else if ui.small_button("Key").clicked() {
+                                    self.apply(Command::SetEffectKeyframe {
+                                        track_id: data.track_id,
+                                        clip_id: data.clip_id,
+                                        effect_id,
+                                        parameter: key.clone(),
+                                        frame,
+                                        value: ParameterValue::Float(current),
+                                        interpolation: KeyframeInterpolation::Linear,
+                                    });
+                                }
+                                if let Some(keyframe) = active {
+                                    let mut interpolation = keyframe.interpolation();
+                                    egui::ComboBox::from_id_salt((effect_id, key.as_str()))
+                                        .selected_text(match interpolation {
+                                            KeyframeInterpolation::Linear => "Linear",
+                                            KeyframeInterpolation::Hold => "Hold",
+                                            KeyframeInterpolation::Ease => "Ease",
+                                        })
+                                        .width(72.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut interpolation,
+                                                KeyframeInterpolation::Linear,
+                                                "Linear",
+                                            );
+                                            ui.selectable_value(
+                                                &mut interpolation,
+                                                KeyframeInterpolation::Hold,
+                                                "Hold",
+                                            );
+                                            ui.selectable_value(
+                                                &mut interpolation,
+                                                KeyframeInterpolation::Ease,
+                                                "Ease",
+                                            );
+                                        });
+                                    if interpolation != keyframe.interpolation() {
+                                        self.apply(Command::SetEffectKeyframe {
+                                            track_id: data.track_id,
+                                            clip_id: data.clip_id,
+                                            effect_id,
+                                            parameter: key.clone(),
+                                            frame,
+                                            value: ParameterValue::Float(current),
+                                            interpolation,
+                                        });
+                                    }
+                                }
+                            }
+                        });
                     } else {
                         ui.label(RichText::new(format!("{key}: {value:?}")).small());
                     }
@@ -1823,6 +1964,62 @@ mod tests {
                 .range(),
             TimeRange::new(Frame::new(40), Frame::new(40))
         );
+    }
+
+    #[test]
+    fn effect_keyframes_are_available_to_the_inspector() {
+        let mut app = test_app();
+        let track = app.editor.project().timeline().tracks()[0].id();
+        let clip = app.editor.project().timeline().tracks()[0].clips()[0].clone();
+        let clip_id = clip.id();
+        let effect_id = clip.effects()[0].id();
+        app.selected = Some(Selection {
+            track_id: track,
+            clip_id,
+        });
+        app.apply(Command::SetEffectKeyframe {
+            track_id: track,
+            clip_id,
+            effect_id,
+            parameter: "amount".to_owned(),
+            frame: Frame::new(10),
+            value: ParameterValue::Float(0.5),
+            interpolation: KeyframeInterpolation::Ease,
+        });
+        assert!(app.error.is_none());
+        let data = app.selected_clip_data().expect("selection");
+        let effect = data
+            .effects
+            .iter()
+            .find(|effect| effect.id() == effect_id)
+            .expect("effect");
+        let keyframe = effect
+            .keyframe_at("amount", Frame::new(10))
+            .expect("keyframe");
+        assert_eq!(keyframe.value(), &ParameterValue::Float(0.5));
+        assert_eq!(keyframe.interpolation(), KeyframeInterpolation::Ease);
+    }
+
+    #[test]
+    fn playback_respects_the_work_range_and_looping() {
+        let mut app = test_app();
+        app.apply(Command::SetInPoint {
+            frame: Frame::new(20),
+        });
+        app.apply(Command::SetOutPoint {
+            frame: Frame::new(50),
+        });
+        assert_eq!(app.playback_bounds(), (Frame::new(20), Frame::new(50)));
+
+        app.looping = true;
+        assert_eq!(app.wrap_playback(Frame::new(50)), (Frame::new(20), true));
+        app.looping = false;
+        assert_eq!(app.wrap_playback(Frame::new(50)), (Frame::new(50), false));
+
+        app.playhead = Frame::new(5);
+        app.toggle_playback();
+        assert_eq!(app.playhead, Frame::new(20));
+        assert!(app.playing);
     }
 
     #[test]

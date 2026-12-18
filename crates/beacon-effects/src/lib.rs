@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use beacon_core::EffectId;
+use beacon_core::{EffectId, Frame};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -46,6 +46,26 @@ pub enum EffectError {
     /// A numeric parameter is outside its declared range.
     #[error("parameter {parameter:?} is outside its declared range")]
     ParameterOutOfRange {
+        /// Parameter key.
+        parameter: String,
+    },
+    /// No keyframe exists at the requested frame.
+    #[error("no keyframe at frame {frame} for parameter {parameter:?}")]
+    KeyframeNotFound {
+        /// Parameter key.
+        parameter: String,
+        /// Source-relative keyframe frame.
+        frame: Frame,
+    },
+    /// Keyframe frames must be unique and stored in order.
+    #[error("keyframes for parameter {parameter:?} are not stored in strict frame order")]
+    UnsortedKeyframes {
+        /// Parameter key.
+        parameter: String,
+    },
+    /// A keyframe list must contain at least one keyframe.
+    #[error("keyframe list for parameter {parameter:?} must not be empty")]
+    EmptyKeyframes {
         /// Parameter key.
         parameter: String,
     },
@@ -259,6 +279,70 @@ pub enum ParameterValue {
     Text(String),
 }
 
+/// How a keyframe segment is interpolated toward the next keyframe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyframeInterpolation {
+    /// Linear interpolation.
+    #[default]
+    Linear,
+    /// Hold the value until the next keyframe.
+    Hold,
+    /// Smoothstep interpolation for a softer transition.
+    Ease,
+}
+
+/// One animated parameter value at a source-relative frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Keyframe {
+    frame: Frame,
+    value: ParameterValue,
+    #[serde(default)]
+    interpolation: KeyframeInterpolation,
+}
+
+impl Keyframe {
+    /// Creates a linear keyframe.
+    #[must_use]
+    pub fn new(frame: Frame, value: ParameterValue) -> Self {
+        Self {
+            frame,
+            value,
+            interpolation: KeyframeInterpolation::Linear,
+        }
+    }
+
+    /// Sets the interpolation used from this keyframe to the next one.
+    #[must_use]
+    pub fn with_interpolation(mut self, interpolation: KeyframeInterpolation) -> Self {
+        self.interpolation = interpolation;
+        self
+    }
+
+    /// Returns the source-relative frame.
+    #[must_use]
+    pub const fn frame(&self) -> Frame {
+        self.frame
+    }
+
+    /// Returns the keyframe value.
+    #[must_use]
+    pub const fn value(&self) -> &ParameterValue {
+        &self.value
+    }
+
+    /// Returns the interpolation mode.
+    #[must_use]
+    pub const fn interpolation(&self) -> KeyframeInterpolation {
+        self.interpolation
+    }
+
+    /// Changes the interpolation mode.
+    pub fn set_interpolation(&mut self, interpolation: KeyframeInterpolation) {
+        self.interpolation = interpolation;
+    }
+}
+
 /// A configured effect attached to a clip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EffectInstance {
@@ -266,6 +350,8 @@ pub struct EffectInstance {
     effect: EffectTypeId,
     enabled: bool,
     parameters: BTreeMap<String, ParameterValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    keyframes: BTreeMap<String, Vec<Keyframe>>,
 }
 
 impl EffectInstance {
@@ -282,6 +368,7 @@ impl EffectInstance {
             effect: definition.id.clone(),
             enabled: true,
             parameters,
+            keyframes: BTreeMap::new(),
         }
     }
 
@@ -326,6 +413,147 @@ impl EffectInstance {
         self.parameters.insert(key.into(), value);
     }
 
+    /// Returns all keyframe tracks keyed by parameter name.
+    #[must_use]
+    pub fn keyframes(&self) -> &BTreeMap<String, Vec<Keyframe>> {
+        &self.keyframes
+    }
+
+    /// Returns the keyframes for one parameter.
+    #[must_use]
+    pub fn keyframes_for(&self, parameter: &str) -> &[Keyframe] {
+        self.keyframes.get(parameter).map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns the keyframe exactly at a source-relative frame.
+    #[must_use]
+    pub fn keyframe_at(&self, parameter: &str, frame: Frame) -> Option<&Keyframe> {
+        let keyframes = self.keyframes.get(parameter)?;
+        keyframes
+            .binary_search_by_key(&frame, Keyframe::frame)
+            .ok()
+            .map(|index| &keyframes[index])
+    }
+
+    /// Inserts or replaces a keyframe after validating it against a definition.
+    pub fn set_keyframe(
+        &mut self,
+        definition: &EffectDefinition,
+        parameter: &str,
+        keyframe: Keyframe,
+    ) -> Result<(), EffectError> {
+        if self.effect != definition.id {
+            return Err(EffectError::UnknownEffect(self.effect.to_string()));
+        }
+        let parameter_definition =
+            definition
+                .parameter(parameter)
+                .ok_or_else(|| EffectError::UnknownParameter {
+                    effect: definition.id.to_string(),
+                    parameter: parameter.to_owned(),
+                })?;
+        if !parameter_definition.kind.accepts(keyframe.value()) {
+            let error = match keyframe.value() {
+                ParameterValue::Float(_) | ParameterValue::Integer(_) => {
+                    EffectError::ParameterOutOfRange {
+                        parameter: parameter.to_owned(),
+                    }
+                },
+                _ => EffectError::ParameterTypeMismatch {
+                    parameter: parameter.to_owned(),
+                },
+            };
+            return Err(error);
+        }
+        let keyframes = self.keyframes.entry(parameter.to_owned()).or_default();
+        match keyframes.binary_search_by_key(&keyframe.frame(), Keyframe::frame) {
+            Ok(index) => keyframes[index] = keyframe,
+            Err(index) => keyframes.insert(index, keyframe),
+        }
+        Ok(())
+    }
+
+    /// Removes a keyframe from a parameter track.
+    pub fn remove_keyframe(
+        &mut self,
+        parameter: &str,
+        frame: Frame,
+    ) -> Result<Keyframe, EffectError> {
+        let keyframes =
+            self.keyframes
+                .get_mut(parameter)
+                .ok_or_else(|| EffectError::KeyframeNotFound {
+                    parameter: parameter.to_owned(),
+                    frame,
+                })?;
+        let index = keyframes
+            .binary_search_by_key(&frame, Keyframe::frame)
+            .map_err(|_| EffectError::KeyframeNotFound {
+                parameter: parameter.to_owned(),
+                frame,
+            })?;
+        let keyframe = keyframes.remove(index);
+        let empty = keyframes.is_empty();
+        if empty {
+            self.keyframes.remove(parameter);
+        }
+        Ok(keyframe)
+    }
+
+    /// Removes every keyframe for one parameter and returns whether any existed.
+    pub fn clear_keyframes(&mut self, parameter: &str) -> bool {
+        self.keyframes.remove(parameter).is_some()
+    }
+
+    /// Evaluates a parameter at a source-relative frame.
+    ///
+    /// Parameters without keyframes return their static value. Before the first
+    /// keyframe and after the last one, the nearest keyframe value is held.
+    #[must_use]
+    pub fn value_at(&self, parameter: &str, frame: Frame) -> Option<ParameterValue> {
+        let static_value = self.parameters.get(parameter)?;
+        let keyframes = self.keyframes.get(parameter)?;
+        if keyframes.is_empty() {
+            return Some(static_value.clone());
+        }
+        if frame <= keyframes[0].frame() {
+            return Some(keyframes[0].value().clone());
+        }
+        if let Some(last) = keyframes.last()
+            && frame >= last.frame()
+        {
+            return Some(last.value().clone());
+        }
+        let right = keyframes.partition_point(|keyframe| keyframe.frame() <= frame);
+        let left = &keyframes[right - 1];
+        let right = &keyframes[right];
+        if left.interpolation() == KeyframeInterpolation::Hold {
+            return Some(left.value().clone());
+        }
+        let span = right.frame().get().saturating_sub(left.frame().get());
+        if span == 0 {
+            return Some(left.value().clone());
+        }
+        let offset = frame.get().saturating_sub(left.frame().get());
+        let mut t = offset as f64 / span as f64;
+        if left.interpolation() == KeyframeInterpolation::Ease {
+            t = t * t * (3.0 - 2.0 * t);
+        }
+        Some(interpolate(left.value(), right.value(), t))
+    }
+
+    /// Evaluates every parameter at a source-relative frame.
+    #[must_use]
+    pub fn evaluated_parameters(&self, frame: Frame) -> BTreeMap<String, ParameterValue> {
+        self.parameters
+            .keys()
+            .filter_map(|parameter| {
+                self.value_at(parameter, frame)
+                    .map(|value| (parameter.clone(), value))
+            })
+            .collect()
+    }
+
     /// Validates this instance against its definition.
     pub fn validate_against(&self, definition: &EffectDefinition) -> Result<(), EffectError> {
         if self.effect != definition.id {
@@ -360,7 +588,56 @@ impl EffectInstance {
                 });
             }
         }
+        for (key, keyframes) in &self.keyframes {
+            let parameter =
+                definition
+                    .parameter(key)
+                    .ok_or_else(|| EffectError::UnknownParameter {
+                        effect: definition.id.to_string(),
+                        parameter: key.clone(),
+                    })?;
+            if keyframes.is_empty() {
+                return Err(EffectError::EmptyKeyframes {
+                    parameter: key.clone(),
+                });
+            }
+            let mut previous = None;
+            for keyframe in keyframes {
+                if previous.is_some_and(|frame| keyframe.frame() <= frame) {
+                    return Err(EffectError::UnsortedKeyframes {
+                        parameter: key.clone(),
+                    });
+                }
+                previous = Some(keyframe.frame());
+                if !parameter.kind.accepts(keyframe.value()) {
+                    let error = match keyframe.value() {
+                        ParameterValue::Float(_) | ParameterValue::Integer(_) => {
+                            EffectError::ParameterOutOfRange {
+                                parameter: key.clone(),
+                            }
+                        },
+                        _ => EffectError::ParameterTypeMismatch {
+                            parameter: key.clone(),
+                        },
+                    };
+                    return Err(error);
+                }
+            }
+        }
         Ok(())
+    }
+}
+
+fn interpolate(left: &ParameterValue, right: &ParameterValue, t: f64) -> ParameterValue {
+    match (left, right) {
+        (ParameterValue::Float(left), ParameterValue::Float(right)) => {
+            ParameterValue::Float(left + (right - left) * t)
+        },
+        (ParameterValue::Integer(left), ParameterValue::Integer(right)) => {
+            let value = *left as f64 + (*right - *left) as f64 * t;
+            ParameterValue::Integer(value.round() as i64)
+        },
+        _ => left.clone(),
     }
 }
 
@@ -508,6 +785,147 @@ mod tests {
         assert!(matches!(
             instance.validate_against(opacity),
             Err(EffectError::ParameterOutOfRange { .. })
+        ));
+    }
+
+    fn opacity() -> EffectDefinition {
+        EffectRegistry::with_builtins()
+            .get(&EffectTypeId::new("opacity").expect("id"))
+            .expect("opacity")
+            .clone()
+    }
+
+    #[test]
+    fn keyframes_validate_and_evaluate_with_interpolation() {
+        let definition = opacity();
+        let mut instance = EffectInstance::from_definition(&definition);
+        instance
+            .set_keyframe(
+                &definition,
+                "amount",
+                Keyframe::new(Frame::ZERO, ParameterValue::Float(0.0)),
+            )
+            .expect("first keyframe");
+        instance
+            .set_keyframe(
+                &definition,
+                "amount",
+                Keyframe::new(Frame::new(10), ParameterValue::Float(1.0)),
+            )
+            .expect("second keyframe");
+        assert_eq!(
+            instance.value_at("amount", Frame::new(5)),
+            Some(ParameterValue::Float(0.5))
+        );
+        assert_eq!(
+            instance.value_at("amount", Frame::ZERO),
+            Some(ParameterValue::Float(0.0))
+        );
+        assert_eq!(
+            instance.value_at("amount", Frame::new(50)),
+            Some(ParameterValue::Float(1.0))
+        );
+        assert_eq!(
+            instance.evaluated_parameters(Frame::new(5)).get("amount"),
+            Some(&ParameterValue::Float(0.5))
+        );
+
+        instance
+            .set_keyframe(
+                &definition,
+                "amount",
+                Keyframe::new(Frame::ZERO, ParameterValue::Float(0.0))
+                    .with_interpolation(KeyframeInterpolation::Hold),
+            )
+            .expect("hold keyframe");
+        assert_eq!(
+            instance.value_at("amount", Frame::new(5)),
+            Some(ParameterValue::Float(0.0))
+        );
+
+        instance
+            .set_keyframe(
+                &definition,
+                "amount",
+                Keyframe::new(Frame::ZERO, ParameterValue::Float(0.0))
+                    .with_interpolation(KeyframeInterpolation::Ease),
+            )
+            .expect("ease keyframe");
+        let Some(ParameterValue::Float(value)) = instance.value_at("amount", Frame::new(2)) else {
+            panic!("expected a float");
+        };
+        assert!((value - 0.104).abs() < 1e-9);
+        instance.validate_against(&definition).expect("valid");
+    }
+
+    #[test]
+    fn keyframes_round_trip_through_json_and_remove_cleanly() {
+        let definition = opacity();
+        let mut instance = EffectInstance::from_definition(&definition);
+        instance
+            .set_keyframe(
+                &definition,
+                "amount",
+                Keyframe::new(Frame::new(4), ParameterValue::Float(0.25)),
+            )
+            .expect("keyframe");
+        let json = serde_json::to_string(&instance).expect("serialize");
+        let decoded: EffectInstance = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(instance, decoded);
+        assert_eq!(decoded.keyframes_for("amount").len(), 1);
+
+        let removed = decoded
+            .clone()
+            .remove_keyframe("amount", Frame::new(4))
+            .expect("remove");
+        assert_eq!(removed.frame(), Frame::new(4));
+        assert!(instance.keyframe_at("amount", Frame::new(4)).is_some());
+        assert!(instance.keyframe_at("amount", Frame::new(5)).is_none());
+        assert!(matches!(
+            instance.remove_keyframe("amount", Frame::new(5)),
+            Err(EffectError::KeyframeNotFound { .. })
+        ));
+        assert!(instance.clear_keyframes("amount"));
+        assert!(instance.keyframes_for("amount").is_empty());
+    }
+
+    #[test]
+    fn keyframe_validation_rejects_unsorted_and_invalid_values() {
+        let definition = opacity();
+        let mut instance = EffectInstance::from_definition(&definition);
+        instance
+            .set_keyframe(
+                &definition,
+                "amount",
+                Keyframe::new(Frame::new(10), ParameterValue::Float(0.5)),
+            )
+            .expect("first keyframe");
+        instance
+            .keyframes
+            .get_mut("amount")
+            .expect("keyframes")
+            .insert(0, Keyframe::new(Frame::new(20), ParameterValue::Float(0.8)));
+        assert!(matches!(
+            instance.validate_against(&definition),
+            Err(EffectError::UnsortedKeyframes { .. })
+        ));
+
+        let mut instance = EffectInstance::from_definition(&definition);
+        assert!(matches!(
+            instance.set_keyframe(
+                &definition,
+                "amount",
+                Keyframe::new(Frame::ZERO, ParameterValue::Float(2.0)),
+            ),
+            Err(EffectError::ParameterOutOfRange { .. })
+        ));
+        assert!(matches!(
+            instance.set_keyframe(
+                &definition,
+                "missing",
+                Keyframe::new(Frame::ZERO, ParameterValue::Float(0.5)),
+            ),
+            Err(EffectError::UnknownParameter { .. })
         ));
     }
 

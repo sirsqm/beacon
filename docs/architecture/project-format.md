@@ -47,6 +47,12 @@ versioned and validated on load.
                 "enabled": true,
                 "parameters": {
                   "amount": { "type": "float", "value": 1.0 }
+                },
+                "keyframes": {
+                  "amount": [
+                    { "frame": 0, "value": { "type": "float", "value": 0.0 }, "interpolation": "linear" },
+                    { "frame": 60, "value": { "type": "float", "value": 1.0 }, "interpolation": "ease" }
+                  ]
                 }
               }
             ]
@@ -111,6 +117,10 @@ JSON, while still supporting shared media elsewhere on disk.
   both are present, the in point must be strictly before the out point. The
   range is half-open: it includes the in point and excludes the out point.
 - Effect instance IDs are unique within a clip.
+- Effect keyframe frames are source-relative, strictly increasing within a
+  parameter, and values conform to the parameter schema.
+- Effect instances without a `keyframes` field load with no animation, so older
+  projects remain readable.
 - Clip source ranges may be checked against known asset duration by commands.
 - A timeline without `markers`, `in_point`, or `out_point` fields loads with no
   markers and no work range, so older projects remain readable.

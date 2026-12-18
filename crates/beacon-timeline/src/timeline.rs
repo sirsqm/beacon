@@ -779,6 +779,18 @@ impl Timeline {
         Ok(())
     }
 
+    /// Replaces an effect instance on a clip.
+    pub fn set_effect(
+        &mut self,
+        track_id: TrackId,
+        clip_id: ClipId,
+        effect: EffectInstance,
+    ) -> Result<(), TimelineError> {
+        let track = self.track_mut(track_id)?;
+        ensure_unlocked(track)?;
+        track.clip_mut(clip_id)?.replace_effect(effect)
+    }
+
     /// Sets a parameter on a clip effect.
     pub fn set_effect_parameter(
         &mut self,

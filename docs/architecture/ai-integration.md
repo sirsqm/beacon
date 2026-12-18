@@ -71,6 +71,8 @@ project-derived JSON without consuming a tool call. See
 The inner object is a `beacon_command::Command`, tagged by `command`. Commands
 are validated exactly as they are from the desktop UI. Invalid IDs, overlaps,
 locked tracks, and source overruns return errors without mutating the project.
+Effect keyframes are part of the project snapshot and are edited with
+`set_effect_keyframe`, `remove_effect_keyframe`, and `clear_effect_keyframes`.
 
 ## Why a command layer instead of UI automation
 

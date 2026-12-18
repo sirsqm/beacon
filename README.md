@@ -14,8 +14,8 @@ The project is in an **early foundation phase**. The repository contains the
 workspace architecture, a command-driven editing model, a working desktop shell
 with an interactive timeline, real media ingestion through FFmpeg, decoded
 preview frames, portable project files, and a standalone MCP server. The test and
-CI infrastructure is in place to grow safely. Real-time playback, audio output,
-GPU compositing, and export encoding are not implemented yet.
+CI infrastructure is in place to grow safely. Smooth real-time playback, audio
+output, GPU compositing, and export encoding are not implemented yet.
 
 ## Philosophy
 
@@ -37,6 +37,8 @@ GPU compositing, and export encoding are not implemented yet.
 - Project documents with versioned JSON serialization, round-trip tests, and
   media paths that stay portable when media lives under the project directory.
 - A structured command layer with validation, structured results, and undo/redo.
+- Source-relative effect keyframes with linear, hold, and ease interpolation, plus
+  schema validation and timeline markers.
 - An MCP-ready tool catalog, JSON command bridge, and standalone `beacon-mcp`
   stdio server with project open/save, undo/redo, and read-only resources.
 - Real media import through an FFmpeg sidecar: probing, metadata, thumbnails,
@@ -44,10 +46,11 @@ GPU compositing, and export encoding are not implemented yet.
 - Native open/save/import file dialogs.
 - A native desktop shell built with `eframe`/`egui` and `wgpu`:
   media bin with thumbnails and waveforms, preview of decoded frames at the
-  playhead, inspector, effect controls, and an interactive timeline with
+  playhead, inspector, effect controls with keyframe editing, and an interactive timeline with
   scrubbing, selection, dragging, splitting, trimming, roll edits, ripple
   trimming, duplication, ripple deletion, source slipping, markers, in/out
-  range selection, ripple range deletion, snapping, and track controls.
+  range selection, ripple range deletion, work-range playback with optional
+  looping, snapping, and track controls.
 - Keyboard shortcuts for playback, navigation, editing, markers, and range
   selection.
 - Formatting, linting, documentation, test, and cross-platform CI configuration.
@@ -57,7 +60,9 @@ GPU compositing, and export encoding are not implemented yet.
 Beacon does **not** play or encode media yet. The preview panel decodes frames
 at the paused playhead and caches them; during playback it reuses cached frames
 or falls back to the asset thumbnail. It does not composite multiple layers or
-synchronize audio. GPU compositing, audio device output, playback clocks, and
+synchronize audio. Effect keyframes are stored and evaluated by the effect
+model, but the preview/render pipeline does not yet apply effect processing.
+GPU compositing, audio device output, playback clocks, and
 export encoding are planned roadmap items. The FFmpeg sidecar is an ingestion
 backend; real-time playback will use an FFmpeg bindings backend behind the same
 traits.
@@ -137,6 +142,8 @@ Press **I** and **O** to mark the work-range in and out points. The timeline
 shades the range and labels its edges. **Shift+Delete** ripple-deletes the range
 on every unlocked track: fully covered clips are removed, edge clips are
 trimmed, clips spanning the range are split, and later clips close the gap.
+When a work range is set, playback is bounded by it. Press **L** or toggle
+**Loop** to repeat the range.
 
 With a clip selected, **R** rolls the shared edit point with the next adjacent
 clip using the playhead as the new boundary. **Shift+R** ripple-trims the
@@ -148,6 +155,7 @@ delta. Both edits validate source availability and remain fully undoable.
 | Shortcut | Action |
 | --- | --- |
 | `Space` | Play or pause |
+| `L` | Toggle work-range looping |
 | `←` / `→` | Step one frame |
 | `Shift+←` / `Shift+→` | Step one second |
 | `Home` | Jump to the start |

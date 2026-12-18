@@ -152,6 +152,9 @@ mod tests {
     use super::*;
     use crate::result::EntityRef;
     use beacon_core::{AssetId, Frame, TimeRange, TrackId};
+    use beacon_effects::{
+        EffectInstance, EffectRegistry, EffectTypeId, KeyframeInterpolation, ParameterValue,
+    };
     use beacon_media::{MediaAsset, MediaKind};
     use beacon_project::ProjectSettings;
     use beacon_timeline::{MarkerColor, TrackKind};
@@ -670,6 +673,144 @@ mod tests {
                 .expect("first")
                 .range(),
             TimeRange::new(Frame::ZERO, Frame::new(50))
+        );
+    }
+
+    #[test]
+    fn effect_keyframe_commands_update_and_undo() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let result = editor
+            .execute(&add_clip(asset_id, video_track))
+            .expect("add clip");
+        let EntityRef::Clip(clip_id) = result.created[0] else {
+            panic!("expected clip");
+        };
+        let opacity = EffectRegistry::with_builtins()
+            .get(&EffectTypeId::new("opacity").expect("id"))
+            .expect("opacity")
+            .clone();
+        let effect = EffectInstance::from_definition(&opacity);
+        let effect_id = effect.id();
+        editor
+            .execute(&Command::AddEffect {
+                track_id: video_track,
+                clip_id,
+                effect,
+            })
+            .expect("add effect");
+
+        editor
+            .execute(&Command::SetEffectKeyframe {
+                track_id: video_track,
+                clip_id,
+                effect_id,
+                parameter: "amount".to_owned(),
+                frame: Frame::ZERO,
+                value: ParameterValue::Float(0.0),
+                interpolation: KeyframeInterpolation::Linear,
+            })
+            .expect("first keyframe");
+        editor
+            .execute(&Command::SetEffectKeyframe {
+                track_id: video_track,
+                clip_id,
+                effect_id,
+                parameter: "amount".to_owned(),
+                frame: Frame::new(50),
+                value: ParameterValue::Float(1.0),
+                interpolation: KeyframeInterpolation::Linear,
+            })
+            .expect("second keyframe");
+
+        let effect = editor
+            .project()
+            .timeline()
+            .clip(video_track, clip_id)
+            .expect("clip")
+            .effect(effect_id)
+            .expect("effect");
+        assert_eq!(
+            effect.value_at("amount", Frame::new(25)),
+            Some(ParameterValue::Float(0.5))
+        );
+        assert_eq!(effect.keyframes_for("amount").len(), 2);
+
+        assert!(matches!(
+            editor.execute(&Command::SetEffectKeyframe {
+                track_id: video_track,
+                clip_id,
+                effect_id,
+                parameter: "amount".to_owned(),
+                frame: Frame::new(100),
+                value: ParameterValue::Float(1.0),
+                interpolation: KeyframeInterpolation::Linear,
+            }),
+            Err(CommandError::Invalid(_))
+        ));
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, clip_id)
+                .expect("clip")
+                .effect(effect_id)
+                .expect("effect")
+                .keyframes_for("amount")
+                .len(),
+            2
+        );
+
+        editor
+            .execute(&Command::RemoveEffectKeyframe {
+                track_id: video_track,
+                clip_id,
+                effect_id,
+                parameter: "amount".to_owned(),
+                frame: Frame::ZERO,
+            })
+            .expect("remove keyframe");
+        assert!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, clip_id)
+                .expect("clip")
+                .effect(effect_id)
+                .expect("effect")
+                .keyframe_at("amount", Frame::ZERO)
+                .is_none()
+        );
+        assert!(editor.undo());
+        assert!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, clip_id)
+                .expect("clip")
+                .effect(effect_id)
+                .expect("effect")
+                .keyframe_at("amount", Frame::ZERO)
+                .is_some()
+        );
+
+        editor
+            .execute(&Command::ClearEffectKeyframes {
+                track_id: video_track,
+                clip_id,
+                effect_id,
+                parameter: "amount".to_owned(),
+            })
+            .expect("clear keyframes");
+        assert!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, clip_id)
+                .expect("clip")
+                .effect(effect_id)
+                .expect("effect")
+                .keyframes_for("amount")
+                .is_empty()
         );
     }
 

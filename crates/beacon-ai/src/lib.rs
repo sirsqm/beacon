@@ -337,6 +337,7 @@ pub fn project_snapshot(project: &Project) -> Value {
                             "type": effect.effect_type(),
                             "enabled": effect.enabled(),
                             "parameters": effect.parameters(),
+                            "keyframes": effect.keyframes(),
                         })).collect::<Vec<_>>()
                     })
                 })
@@ -401,7 +402,11 @@ pub fn project_snapshot(project: &Project) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beacon_command::EntityRef;
     use beacon_core::{AssetId, Frame};
+    use beacon_effects::{
+        EffectInstance, EffectRegistry, EffectTypeId, KeyframeInterpolation, ParameterValue,
+    };
     use beacon_media::{MediaAsset, MediaKind};
     use beacon_project::{Project, ProjectSettings};
 
@@ -507,6 +512,55 @@ mod tests {
         assert_eq!(snapshot["out_point"], 48);
         assert_eq!(snapshot["work_range"]["start"], 12);
         assert_eq!(snapshot["work_range"]["duration"], 36);
+    }
+
+    #[test]
+    fn project_snapshot_includes_effect_keyframes() {
+        let (mut editor, asset_id) = editor();
+        let track = editor.project().timeline().tracks()[0].id();
+        let result = editor
+            .execute(&Command::AddClip {
+                track_id: track,
+                asset_id,
+                name: "Animated".to_owned(),
+                start: Frame::ZERO,
+                duration: Frame::new(60),
+                source_start: Frame::ZERO,
+            })
+            .expect("add clip");
+        let EntityRef::Clip(clip_id) = result.created[0] else {
+            panic!("expected clip");
+        };
+        let definition = EffectRegistry::with_builtins()
+            .get(&EffectTypeId::new("opacity").expect("id"))
+            .expect("opacity")
+            .clone();
+        let effect = EffectInstance::from_definition(&definition);
+        let effect_id = effect.id();
+        editor
+            .execute(&Command::AddEffect {
+                track_id: track,
+                clip_id,
+                effect,
+            })
+            .expect("add effect");
+        editor
+            .execute(&Command::SetEffectKeyframe {
+                track_id: track,
+                clip_id,
+                effect_id,
+                parameter: "amount".to_owned(),
+                frame: Frame::ZERO,
+                value: ParameterValue::Float(0.0),
+                interpolation: KeyframeInterpolation::Linear,
+            })
+            .expect("add keyframe");
+
+        let snapshot = project_snapshot(editor.project());
+        let keyframe = &snapshot["tracks"][0]["clips"][0]["effects"][0]["keyframes"]["amount"][0];
+        assert_eq!(keyframe["frame"], 0);
+        assert_eq!(keyframe["value"]["value"], 0.0);
+        assert_eq!(keyframe["interpolation"], "linear");
     }
 
     #[test]

@@ -561,6 +561,27 @@ fn paint_track(painter: &egui::Painter, geometry: TimelineGeometry, index: usize
             FontId::proportional(11.0),
             Color32::WHITE,
         );
+        for effect in clip.effects() {
+            for keyframes in effect.keyframes().values() {
+                for keyframe in keyframes {
+                    if keyframe.frame() < clip.source_start()
+                        || keyframe.frame() >= clip.source_end()
+                    {
+                        continue;
+                    }
+                    let source_offset = keyframe
+                        .frame()
+                        .get()
+                        .saturating_sub(clip.source_start().get());
+                    let offset = Frame::new(source_offset).as_seconds(geometry.frame_rate) as f32
+                        * geometry.pixels_per_second;
+                    let x = clip_rect.left() + offset;
+                    if x >= clip_rect.left() && x <= clip_rect.right() {
+                        painter.circle_filled(pos2(x, clip_rect.bottom() - 5.0), 2.5, ACCENT);
+                    }
+                }
+            }
+        }
     }
 }
 

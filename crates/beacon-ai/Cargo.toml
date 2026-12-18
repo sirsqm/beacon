@@ -20,6 +20,7 @@ thiserror.workspace = true
 workspace = true
 
 [dev-dependencies]
+beacon-effects.workspace = true
 beacon-media.workspace = true
 beacon-render.workspace = true
 beacon-timeline.workspace = true

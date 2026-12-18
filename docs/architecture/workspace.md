@@ -27,8 +27,9 @@ Foundation: typed IDs, `Frame`, `FrameRate`, `TimeRange`, `Resolution`,
 
 Effect metadata and parameter schemas. `EffectDefinition` describes an effect
 type; `EffectInstance` is a configured node. `EffectRegistry` ships built-in
-definitions (`opacity`, `brightness`, `saturation`, `audio-gain`). Pixel and
-sample processing belong to render/audio backends.
+definitions (`opacity`, `brightness`, `saturation`, `audio-gain`). Instances
+store source-relative `Keyframe` tracks and evaluate them with linear, hold, or
+ease interpolation. Pixel and sample processing belong to render/audio backends.
 
 ### `beacon-media`
 
@@ -71,8 +72,9 @@ the `FrameRenderer` trait. `plan_frame` is pure and testable.
 `Command` enum, `CommandResult`, `CommandError`, and `Editor` with snapshot-based
 undo/redo. Timeline operations include split, trim, roll, ripple trim, move,
 duplicate, ripple delete, source slip, marker management, in/out work-range
-selection, and ripple range deletion. This is the only supported editing
-mutation path.
+selection, and ripple range deletion. Effect parameter keyframes are edited
+through the same command path. This is the only supported editing mutation
+path.
 
 ### `beacon-ai`
 
@@ -91,7 +93,8 @@ and executes tool calls. It has no UI, network listener, or shell access.
 Native desktop shell built on `eframe`/`egui`. Panels: toolbar, media bin,
 preview, inspector, timeline, status bar. The preview requests decoded frames
 from the media worker and keeps a bounded texture cache. The timeline is painted
-directly and dispatches `TimelineAction`s back to the app.
+directly and dispatches `TimelineAction`s back to the app. The inspector edits
+effect keyframes at the playhead, and playback can loop within the work range.
 
 ### `beacon-app`
 

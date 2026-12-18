@@ -138,6 +138,18 @@ impl Clip {
         self.effects.iter_mut().find(|effect| effect.id() == id)
     }
 
+    /// Replaces an existing effect instance with the same identifier.
+    pub fn replace_effect(&mut self, effect: EffectInstance) -> Result<(), TimelineError> {
+        let id = effect.id();
+        let slot = self
+            .effects
+            .iter_mut()
+            .find(|existing| existing.id() == id)
+            .ok_or(TimelineError::EffectNotFound(id))?;
+        *slot = effect;
+        Ok(())
+    }
+
     /// Sets a parameter on an effect instance.
     pub fn set_effect_parameter(
         &mut self,

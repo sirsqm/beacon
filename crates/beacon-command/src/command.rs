@@ -1,7 +1,10 @@
 //! The structured editing command set.
 
 use beacon_core::{AssetId, ClipId, EffectId, Frame, MarkerId, TimeRange, TrackId};
-use beacon_effects::{EffectError, EffectInstance, EffectRegistry, ParameterValue};
+use beacon_effects::{
+    EffectDefinition, EffectError, EffectInstance, EffectRegistry, Keyframe, KeyframeInterpolation,
+    ParameterValue,
+};
 use beacon_media::{MediaAsset, MediaKind};
 use beacon_project::{Project, ProjectSettings};
 use beacon_timeline::{Clip, Marker, MarkerColor, TimelineError, TrackKind};
@@ -284,6 +287,47 @@ pub enum Command {
         /// New value.
         value: ParameterValue,
     },
+    /// Inserts or replaces a keyframe on an effect parameter.
+    SetEffectKeyframe {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to update.
+        clip_id: ClipId,
+        /// Effect to update.
+        effect_id: EffectId,
+        /// Parameter key.
+        parameter: String,
+        /// Source-relative keyframe frame.
+        frame: Frame,
+        /// Keyframe value.
+        value: ParameterValue,
+        /// Interpolation toward the next keyframe.
+        interpolation: KeyframeInterpolation,
+    },
+    /// Removes one keyframe from an effect parameter.
+    RemoveEffectKeyframe {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to update.
+        clip_id: ClipId,
+        /// Effect to update.
+        effect_id: EffectId,
+        /// Parameter key.
+        parameter: String,
+        /// Source-relative keyframe frame.
+        frame: Frame,
+    },
+    /// Removes every keyframe from an effect parameter.
+    ClearEffectKeyframes {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to update.
+        clip_id: ClipId,
+        /// Effect to update.
+        effect_id: EffectId,
+        /// Parameter key.
+        parameter: String,
+    },
     /// Adds a media asset to the project library.
     AddMediaAsset {
         /// Asset metadata.
@@ -296,12 +340,17 @@ pub enum Command {
     },
 }
 
-fn validate_effect(effect: &EffectInstance) -> Result<(), CommandError> {
+fn effect_definition(effect: &EffectInstance) -> Result<EffectDefinition, CommandError> {
     let registry = EffectRegistry::with_builtins();
-    let definition = registry
+    registry
         .get(effect.effect_type())
-        .ok_or_else(|| EffectError::UnknownEffect(effect.effect_type().to_string()))?;
-    effect.validate_against(definition)?;
+        .cloned()
+        .ok_or_else(|| EffectError::UnknownEffect(effect.effect_type().to_string()).into())
+}
+
+fn validate_effect(effect: &EffectInstance) -> Result<(), CommandError> {
+    let definition = effect_definition(effect)?;
+    effect.validate_against(&definition)?;
     Ok(())
 }
 
@@ -364,6 +413,9 @@ pub const COMMAND_NAMES: &[&str] = &[
     "remove_effect",
     "set_effect_enabled",
     "set_effect_parameter",
+    "set_effect_keyframe",
+    "remove_effect_keyframe",
+    "clear_effect_keyframes",
     "add_media_asset",
     "remove_media_asset",
 ];
@@ -406,6 +458,9 @@ impl Command {
             Self::RemoveEffect { .. } => "remove_effect",
             Self::SetEffectEnabled { .. } => "set_effect_enabled",
             Self::SetEffectParameter { .. } => "set_effect_parameter",
+            Self::SetEffectKeyframe { .. } => "set_effect_keyframe",
+            Self::RemoveEffectKeyframe { .. } => "remove_effect_keyframe",
+            Self::ClearEffectKeyframes { .. } => "clear_effect_keyframes",
             Self::AddMediaAsset { .. } => "add_media_asset",
             Self::RemoveMediaAsset { .. } => "remove_media_asset",
         }
@@ -456,6 +511,11 @@ impl Command {
             Self::RemoveEffect { .. } => "Remove an effect instance from a clip.",
             Self::SetEffectEnabled { .. } => "Enable or disable an effect instance.",
             Self::SetEffectParameter { .. } => "Set a parameter on an effect instance.",
+            Self::SetEffectKeyframe { .. } => {
+                "Insert or replace a keyframe on an effect parameter."
+            },
+            Self::RemoveEffectKeyframe { .. } => "Remove one keyframe from an effect parameter.",
+            Self::ClearEffectKeyframes { .. } => "Remove every keyframe from an effect parameter.",
             Self::AddMediaAsset { .. } => "Add a media asset to the project library.",
             Self::RemoveMediaAsset { .. } => "Remove an unused media asset from the library.",
         }
@@ -994,6 +1054,97 @@ impl Command {
                 )?;
                 Ok(CommandResult::new(format!("Set effect parameter {key:?}")))
             },
+            Self::SetEffectKeyframe {
+                track_id,
+                clip_id,
+                effect_id,
+                parameter,
+                frame,
+                value,
+                interpolation,
+            } => {
+                let (mut effect, source_start, source_end) = {
+                    let clip = project
+                        .timeline()
+                        .clip(*track_id, *clip_id)
+                        .ok_or(TimelineError::ClipNotFound(*clip_id))?;
+                    let effect = clip
+                        .effect(*effect_id)
+                        .ok_or(TimelineError::EffectNotFound(*effect_id))?
+                        .clone();
+                    (effect, clip.source_start(), clip.source_end())
+                };
+                if *frame < source_start || *frame >= source_end {
+                    return Err(CommandError::Invalid(format!(
+                        "keyframe frame {} is outside clip source range {}..{}",
+                        frame.get(),
+                        source_start.get(),
+                        source_end.get()
+                    )));
+                }
+                let definition = effect_definition(&effect)?;
+                effect.set_keyframe(
+                    &definition,
+                    parameter,
+                    Keyframe::new(*frame, value.clone()).with_interpolation(*interpolation),
+                )?;
+                validate_effect(&effect)?;
+                project
+                    .timeline_mut()
+                    .set_effect(*track_id, *clip_id, effect)?;
+                Ok(CommandResult::new(format!(
+                    "Set keyframe at frame {} for {parameter:?}",
+                    frame.get()
+                )))
+            },
+            Self::RemoveEffectKeyframe {
+                track_id,
+                clip_id,
+                effect_id,
+                parameter,
+                frame,
+            } => {
+                let mut effect = project
+                    .timeline()
+                    .clip(*track_id, *clip_id)
+                    .ok_or(TimelineError::ClipNotFound(*clip_id))?
+                    .effect(*effect_id)
+                    .ok_or(TimelineError::EffectNotFound(*effect_id))?
+                    .clone();
+                effect.remove_keyframe(parameter, *frame)?;
+                project
+                    .timeline_mut()
+                    .set_effect(*track_id, *clip_id, effect)?;
+                Ok(CommandResult::new(format!(
+                    "Removed keyframe at frame {} for {parameter:?}",
+                    frame.get()
+                )))
+            },
+            Self::ClearEffectKeyframes {
+                track_id,
+                clip_id,
+                effect_id,
+                parameter,
+            } => {
+                let mut effect = project
+                    .timeline()
+                    .clip(*track_id, *clip_id)
+                    .ok_or(TimelineError::ClipNotFound(*clip_id))?
+                    .effect(*effect_id)
+                    .ok_or(TimelineError::EffectNotFound(*effect_id))?
+                    .clone();
+                if !effect.clear_keyframes(parameter) {
+                    return Err(CommandError::Invalid(format!(
+                        "no keyframes for parameter {parameter:?}"
+                    )));
+                }
+                project
+                    .timeline_mut()
+                    .set_effect(*track_id, *clip_id, effect)?;
+                Ok(CommandResult::new(format!(
+                    "Cleared keyframes for {parameter:?}"
+                )))
+            },
             Self::AddMediaAsset { asset } => {
                 let asset_id = asset.id();
                 project.add_asset(asset.clone())?;
@@ -1079,6 +1230,36 @@ mod tests {
         assert!(json.contains("\"command\":\"ripple_trim_clip\""));
         let decoded: Command = serde_json::from_str(&json).expect("deserialize trim");
         assert_eq!(trim, decoded);
+    }
+
+    #[test]
+    fn keyframe_commands_round_trip_through_json() {
+        let set = Command::SetEffectKeyframe {
+            track_id: TrackId::new(),
+            clip_id: ClipId::new(),
+            effect_id: EffectId::new(),
+            parameter: "amount".to_owned(),
+            frame: Frame::new(12),
+            value: ParameterValue::Float(0.5),
+            interpolation: KeyframeInterpolation::Ease,
+        };
+        let json = serde_json::to_string(&set).expect("serialize set");
+        assert!(json.contains("\"command\":\"set_effect_keyframe\""));
+        assert!(json.contains("\"interpolation\":\"ease\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize set");
+        assert_eq!(set, decoded);
+
+        let remove = Command::RemoveEffectKeyframe {
+            track_id: TrackId::new(),
+            clip_id: ClipId::new(),
+            effect_id: EffectId::new(),
+            parameter: "amount".to_owned(),
+            frame: Frame::new(12),
+        };
+        let json = serde_json::to_string(&remove).expect("serialize remove");
+        assert!(json.contains("\"command\":\"remove_effect_keyframe\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize remove");
+        assert_eq!(remove, decoded);
     }
 
     #[test]

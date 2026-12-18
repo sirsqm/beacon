@@ -35,7 +35,8 @@ frames at the paused playhead and caches them; real-time playback remains Phase 
 - Implement the first `FrameRenderer` on `wgpu`.
 - Composite video layers, opacity, and basic colour effects.
 - Implement audio device output and an audio clock.
-- Add frame-accurate play, pause, scrub, and loop.
+- [x] Work-range playback bounds and loop toggle.
+- [ ] Frame-accurate playback clock and frame dropping.
 - Introduce preview quality scaling and frame dropping policy.
 
 Exit criteria: smooth preview of a multi-clip timeline with synchronized audio.
@@ -45,7 +46,8 @@ Exit criteria: smooth preview of a multi-clip timeline with synchronized audio.
 - [x] Duplicate, ripple delete, and source slip edits.
 - [x] Roll edits and ripple trimming.
 - [ ] Slide edits.
-- Transitions and keyframes.
+- [x] Effect keyframe animation with linear, hold, and ease interpolation.
+- [ ] Transitions.
 - Multi-selection and clipboard operations.
 - [x] Timeline markers and clip-edge snapping.
 - [x] In/out points and ripple range deletion.
