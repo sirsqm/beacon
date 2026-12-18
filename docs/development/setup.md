@@ -14,9 +14,9 @@ The repository pins the channel in `rust-toolchain.toml`.
 
 ## FFmpeg
 
-Beacon uses an FFmpeg sidecar for media import, probing, thumbnails, and
-waveforms. FFmpeg is a runtime dependency; the build itself does not need FFmpeg
-headers or libraries.
+Beacon uses an FFmpeg sidecar for media import, probing, thumbnails, waveforms,
+preview decode, and export encoding. FFmpeg is a runtime dependency; the build
+itself does not need FFmpeg headers or libraries.
 
 - `ffmpeg` and `ffprobe` must be on `PATH`, or
 - set `BEACON_FFMPEG` and `BEACON_FFPROBE` to explicit binary paths.
@@ -53,6 +53,7 @@ choco install ffmpeg -y
 ```
 
 No additional system libraries are required for the default `wgpu` backend.
+Audio output uses the system default WASAPI device through `cpal`.
 
 ## Linux
 
@@ -70,10 +71,11 @@ sudo apt-get install -y \
   ffmpeg
 ```
 
-Fedora equivalents include `libxkbcommon-devel`, `wayland-devel`, `libX11-devel`,
-`libXcursor-devel`, `libXi-devel`, `libXrandr-devel`, `mesa-libGL-devel`,
-`alsa-lib-devel`, `systemd-devel`, and `fontconfig-devel`, plus `ffmpeg-free` or
-`ffmpeg` from RPM Fusion.
+`libasound2-dev` is required for audio output through `cpal`. Fedora equivalents
+include `libxkbcommon-devel`, `wayland-devel`, `libX11-devel`, `libXcursor-devel`,
+`libXi-devel`, `libXrandr-devel`, `mesa-libGL-devel`, `alsa-lib-devel`,
+`systemd-devel`, and `fontconfig-devel`, plus `ffmpeg-free` or `ffmpeg` from RPM
+Fusion.
 
 ## Build and run
 
@@ -151,6 +153,21 @@ $env:RUST_LOG = "debug"; cargo run -p beacon-app
 
 Install the MSVC build tools and reopen the terminal so the environment is
 refreshed.
+
+### No audio output
+
+- Confirm an output device exists and is not muted.
+- On Linux, verify `libasound2-dev` was present at build time and that the user
+  can access the default ALSA or PipeWire device.
+- Preview playback continues without audio and reports the mixer or device error
+  in the status bar.
+
+### Export fails immediately
+
+- Confirm `ffmpeg` is on `PATH` or `BEACON_FFMPEG` points to a working binary.
+- Check the status bar; FFmpeg's stderr is returned in the export error.
+- The current default preset is H.264/AAC MP4. Other codec/container settings
+  are modelled but not yet covered by regression fixtures.
 
 ### Slow first build
 

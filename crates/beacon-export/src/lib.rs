@@ -1,8 +1,8 @@
-//! Export settings, presets, and job state management.
+//! Export settings, presets, job state management, and the FFmpeg-backed runner.
 //!
-//! Encoding is deliberately delegated to a backend. This crate defines the
-//! stable configuration and job lifecycle that the backend, UI, and future AI
-//! tools share.
+//! This crate defines the stable configuration and job lifecycle shared by the
+//! UI, the reference runner, and future AI tools. Encoding is delegated to an
+//! external FFmpeg process so the core stays free of codec libraries.
 
 #![forbid(unsafe_code)]
 
@@ -14,6 +14,10 @@ use beacon_project::{Project, ProjectSettings};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
+
+mod runner;
+
+pub use runner::{ExportReport, ExportRunError, export_project};
 
 /// Container format for an export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -13,12 +13,19 @@ Each crate contains focused unit tests next to the code:
 - `beacon-effects`: registry uniqueness, parameter defaults and validation.
 - `beacon-media`: library identity and removal rules, metadata validation,
   FFmpeg JSON parsing, and sidecar integration tests with generated fixtures.
-- `beacon-audio`: interleaved buffer validation, gain, mixing.
+- `beacon-audio`: interleaved buffer validation, gain, offset mixing, timeline
+  placement, mute/solo filtering, and `audio-gain` evaluation.
 - `beacon-timeline`: overlap rejection, move/split/trim, locks, validation.
 - `beacon-project`: JSON round trips, schema rejection, save/load, relative
   media path rewriting and resolution.
-- `beacon-render`: source-frame mapping, mute/disable filtering, preview scale.
-- `beacon-export`: preset compatibility, job state transitions.
+- `beacon-render`: source-frame mapping, mute/disable filtering, preview scale,
+  layer blending, and opacity/brightness/saturation composition.
+- `beacon-playback`: wall-clock advancement, work-range bounds, looping, clock
+  re-anchoring, and the single-slot preview worker. Device output is exercised
+  manually because CI has no audio device.
+- `beacon-export`: preset compatibility, job state transitions, frame-rate
+  validation, cancellation, and FFmpeg export of generated video-only and
+  video-plus-audio fixtures.
 - `beacon-command`: command serialization, undo/redo, atomic failures.
 - `beacon-ai`: catalog shape, snapshots, tool dispatch, invalid arguments,
   project open/save tools.
@@ -32,16 +39,24 @@ apply commands through the editor, plan a frame, snapshot it, serialize it, and
 reload it.
 
 `beacon-media/tests/ffmpeg_backend.rs` generates short fixtures with FFmpeg and
-covers probing, thumbnail RGBA output, preview-frame worker events, waveform
-peaks, corrupt input, asset construction, and background worker execution. The
-tests skip with an explanatory message when `ffmpeg` or `ffprobe` is unavailable.
+covers probing, thumbnail RGBA output, scaled and letterboxed frame decode,
+target-format audio range decode, preview-frame worker events, waveform peaks,
+corrupt input, asset construction, and background worker execution. The tests
+skip with an explanatory message when `ffmpeg` or `ffprobe` is unavailable.
+
+`beacon-export` tests also generate short fixtures. They assert that a real MP4
+is produced, that a video-plus-audio export contains both stream types when
+`ffprobe` is available, and that cancellation or invalid settings never leave a
+misleading output file. `tests/real_media_export.rs` exercises the full path:
+probe a generated file, build a project, decode through `MediaFrameSource`,
+mix through `MediaAudioSource`, composite, and encode with FFmpeg.
 
 ### UI tests
 
 Widget-level snapshot tests are not part of the foundation. UI state transitions
 that do not need a display are tested directly, including command dispatch,
-failed-command atomicity, track compatibility, selection cleanup, and preview
-cache eviction.
+failed-command atomicity, track compatibility, selection cleanup, work-range
+playback bounds, and looping.
 
 ## Running
 
@@ -66,12 +81,14 @@ cargo test -p beacon-timeline
 
 - Do not use mocks for core model behaviour; test real code paths.
 - Do not assert on private implementation details when public behaviour suffices.
-- Do not add tests that require a display server to the default suite.
+- Do not add tests that require a display server or an audio device to the
+  default suite.
 - Do not claim media decoding works until a real backend is tested.
+- Keep export fixtures short and generated; do not commit large binaries.
 
 ## CI
 
-GitHub Actions runs formatting, Clippy, tests, and documentation on Ubuntu and
-Windows. Windows is the primary release target; Linux catches portability issues.
-Both jobs install FFmpeg so the media integration tests run. Dependencies are
-cached with `Swatinem/rust-cache`.
+GitHub Actions runs formatting and documentation on Ubuntu, and Clippy, tests,
+and builds on both Ubuntu and Windows. Windows is the primary release target;
+Linux catches portability issues. The test jobs install FFmpeg so the media
+integration tests run. Dependencies are cached with `Swatinem/rust-cache`.

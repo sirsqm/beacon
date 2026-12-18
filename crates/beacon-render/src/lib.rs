@@ -1,16 +1,23 @@
-//! Frame planning and rendering interfaces.
+//! Frame planning and CPU compositing.
 //!
 //! The render planner turns the project model into an explicit, ordered set of
-//! layers for a single frame. A GPU or CPU renderer consumes that plan without
-//! needing to understand timeline semantics.
+//! layers for a single frame. The CPU compositor is the reference renderer; a
+//! future GPU renderer can consume the same plan without understanding timeline
+//! semantics.
 
 #![forbid(unsafe_code)]
 
-use beacon_core::{AssetId, ClipId, Frame, Resolution, TrackId};
-use beacon_effects::EffectInstance;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use beacon_core::{AssetId, ClipId, Frame, FrameRate, Resolution, TrackId};
+use beacon_effects::{EffectInstance, ParameterValue};
+use beacon_media::{DecodedFrame, MediaBackend, MediaError};
 use beacon_project::Project;
 use beacon_timeline::TrackKind;
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 /// Preview quality, expressed as a scale of the project resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -47,7 +54,7 @@ impl PreviewQuality {
 }
 
 /// A request to render one frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RenderRequest {
     /// Timeline frame to render.
     pub frame: Frame,
@@ -55,6 +62,8 @@ pub struct RenderRequest {
     pub output: Resolution,
     /// Preview quality used to derive the output.
     pub quality: PreviewQuality,
+    /// Timeline frame rate used to map source frames to seconds.
+    pub frame_rate: FrameRate,
 }
 
 impl RenderRequest {
@@ -65,6 +74,7 @@ impl RenderRequest {
             frame,
             output: quality.resolution(project.settings().resolution()),
             quality,
+            frame_rate: project.settings().frame_rate(),
         }
     }
 }
@@ -157,6 +167,228 @@ pub fn plan_frame(project: &Project, frame: Frame) -> RenderPlan {
         }
     }
     plan
+}
+
+/// A source of decoded video frames used by the compositor.
+pub trait FrameSource {
+    /// Backend-specific error type.
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Decodes one source frame at the requested output resolution.
+    fn frame(
+        &mut self,
+        asset_id: AssetId,
+        source_frame: Frame,
+        output: Resolution,
+        frame_rate: FrameRate,
+    ) -> Result<DecodedFrame, Self::Error>;
+}
+
+/// A [`FrameSource`] backed by a [`MediaBackend`] and the project media paths.
+pub struct MediaFrameSource {
+    backend: Arc<dyn MediaBackend>,
+    paths: HashMap<AssetId, PathBuf>,
+}
+
+impl MediaFrameSource {
+    /// Creates a frame source for the supplied asset paths.
+    #[must_use]
+    pub fn new(backend: Arc<dyn MediaBackend>, paths: HashMap<AssetId, PathBuf>) -> Self {
+        Self { backend, paths }
+    }
+
+    /// Replaces the asset path map after a project change.
+    pub fn set_paths(&mut self, paths: HashMap<AssetId, PathBuf>) {
+        self.paths = paths;
+    }
+}
+
+impl FrameSource for MediaFrameSource {
+    type Error = MediaError;
+
+    fn frame(
+        &mut self,
+        asset_id: AssetId,
+        source_frame: Frame,
+        output: Resolution,
+        frame_rate: FrameRate,
+    ) -> Result<DecodedFrame, Self::Error> {
+        let path = self
+            .paths
+            .get(&asset_id)
+            .ok_or(MediaError::AssetNotFound(asset_id))?;
+        self.backend
+            .decode_frame(path, source_frame.as_seconds(frame_rate), output)
+    }
+}
+
+/// Errors produced by the CPU compositor.
+#[derive(Debug, Error)]
+pub enum RenderError<E>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    /// A layer frame could not be decoded.
+    #[error("failed to decode a video layer: {0}")]
+    Source(E),
+    /// A decoded frame did not match the requested output resolution.
+    #[error(
+        "decoded layer is {actual_width}x{actual_height}, expected {expected_width}x{expected_height}"
+    )]
+    ResolutionMismatch {
+        /// Actual width.
+        actual_width: u32,
+        /// Actual height.
+        actual_height: u32,
+        /// Expected width.
+        expected_width: u32,
+        /// Expected height.
+        expected_height: u32,
+    },
+    /// The composited output could not be wrapped in a decoded frame.
+    #[error("failed to construct rendered frame: {0}")]
+    Output(MediaError),
+}
+
+impl<S> FrameSource for &mut S
+where
+    S: FrameSource,
+{
+    type Error = S::Error;
+
+    fn frame(
+        &mut self,
+        asset_id: AssetId,
+        source_frame: Frame,
+        output: Resolution,
+        frame_rate: FrameRate,
+    ) -> Result<DecodedFrame, Self::Error> {
+        (**self).frame(asset_id, source_frame, output, frame_rate)
+    }
+}
+
+/// CPU compositor that blends decoded layers bottom to top.
+pub struct CpuCompositor<S> {
+    source: S,
+}
+
+impl<S> CpuCompositor<S> {
+    /// Creates a compositor around a frame source.
+    #[must_use]
+    pub const fn new(source: S) -> Self {
+        Self { source }
+    }
+
+    /// Returns the frame source.
+    #[must_use]
+    pub const fn source(&self) -> &S {
+        &self.source
+    }
+
+    /// Returns the frame source mutably.
+    pub fn source_mut(&mut self) -> &mut S {
+        &mut self.source
+    }
+}
+
+impl<S> CpuCompositor<S>
+where
+    S: FrameSource,
+{
+    /// Composites a plan into an RGBA frame.
+    pub fn render(
+        &mut self,
+        request: &RenderRequest,
+        plan: &RenderPlan,
+    ) -> Result<DecodedFrame, RenderError<S::Error>> {
+        let width = request.output.width() as usize;
+        let height = request.output.height() as usize;
+        let mut output = vec![0_u8; width * height * 4];
+        for pixel in output.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+
+        for layer in &plan.video_layers {
+            let frame = self
+                .source
+                .frame(
+                    layer.asset_id,
+                    layer.source_frame,
+                    request.output,
+                    request.frame_rate,
+                )
+                .map_err(RenderError::Source)?;
+            let resolution = frame.resolution();
+            if resolution != request.output {
+                return Err(RenderError::ResolutionMismatch {
+                    actual_width: resolution.width(),
+                    actual_height: resolution.height(),
+                    expected_width: request.output.width(),
+                    expected_height: request.output.height(),
+                });
+            }
+            blend_layer(&mut output, frame.rgba(), layer, layer.source_frame);
+        }
+
+        DecodedFrame::new(request.frame, request.output, output).map_err(RenderError::Output)
+    }
+}
+
+fn blend_layer(output: &mut [u8], source: &[u8], layer: &VideoLayer, source_frame: Frame) {
+    let mut opacity = 1.0_f32;
+    let mut brightness = 0.0_f32;
+    let mut saturation = 1.0_f32;
+    for effect in &layer.effects {
+        if !effect.enabled() {
+            continue;
+        }
+        let amount = effect
+            .value_at("amount", source_frame)
+            .and_then(|value| match value {
+                ParameterValue::Float(value) => Some(value as f32),
+                _ => None,
+            });
+        match effect.effect_type().as_str() {
+            "opacity" => opacity *= amount.unwrap_or(1.0).clamp(0.0, 1.0),
+            "brightness" => brightness += amount.unwrap_or(0.0).clamp(-1.0, 1.0),
+            "saturation" => saturation *= amount.unwrap_or(1.0).clamp(0.0, 2.0),
+            _ => {},
+        }
+    }
+
+    let (destination_pixels, _) = output.as_chunks_mut::<4>();
+    let (source_pixels, _) = source.as_chunks::<4>();
+    for (destination, source_pixel) in destination_pixels.iter_mut().zip(source_pixels) {
+        let mut red = f32::from(source_pixel[0]);
+        let mut green = f32::from(source_pixel[1]);
+        let mut blue = f32::from(source_pixel[2]);
+        if brightness != 0.0 {
+            red += brightness * 255.0;
+            green += brightness * 255.0;
+            blue += brightness * 255.0;
+        }
+        if saturation != 1.0 {
+            let luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+            red = luma + (red - luma) * saturation;
+            green = luma + (green - luma) * saturation;
+            blue = luma + (blue - luma) * saturation;
+        }
+        let alpha = f32::from(source_pixel[3]) / 255.0 * opacity;
+        if alpha <= 0.0 {
+            continue;
+        }
+        let inverse = 1.0 - alpha;
+        destination[0] = (red * alpha + f32::from(destination[0]) * inverse)
+            .clamp(0.0, 255.0)
+            .round() as u8;
+        destination[1] = (green * alpha + f32::from(destination[1]) * inverse)
+            .clamp(0.0, 255.0)
+            .round() as u8;
+        destination[2] = (blue * alpha + f32::from(destination[2]) * inverse)
+            .clamp(0.0, 255.0)
+            .round() as u8;
+        destination[3] = 255;
+    }
 }
 
 /// A backend capable of rendering a [`RenderPlan`].
@@ -256,6 +488,105 @@ mod tests {
         let plan = plan_frame(&project, Frame::new(25));
         assert_eq!(plan.video_layers.len(), 1);
         assert_eq!(plan.video_layers[0].track_id, track);
+    }
+
+    struct SolidSource {
+        colors: HashMap<AssetId, [u8; 4]>,
+    }
+
+    impl FrameSource for SolidSource {
+        type Error = MediaError;
+
+        fn frame(
+            &mut self,
+            asset_id: AssetId,
+            _source_frame: Frame,
+            output: Resolution,
+            _frame_rate: FrameRate,
+        ) -> Result<DecodedFrame, Self::Error> {
+            let color = self
+                .colors
+                .get(&asset_id)
+                .copied()
+                .unwrap_or([0, 0, 0, 255]);
+            let mut rgba = Vec::with_capacity(output.pixel_count() as usize * 4);
+            for _ in 0..output.pixel_count() {
+                rgba.extend_from_slice(&color);
+            }
+            DecodedFrame::new(Frame::ZERO, output, rgba)
+        }
+    }
+
+    fn solid_source(colors: &[(AssetId, [u8; 4])]) -> SolidSource {
+        SolidSource {
+            colors: colors.iter().copied().collect(),
+        }
+    }
+
+    fn layer(asset_id: AssetId, effects: Vec<EffectInstance>) -> VideoLayer {
+        VideoLayer {
+            track_id: TrackId::new(),
+            clip_id: ClipId::new(),
+            asset_id,
+            source_frame: Frame::ZERO,
+            effects,
+        }
+    }
+
+    #[test]
+    fn compositor_blends_layers_bottom_to_top() {
+        let bottom = AssetId::new();
+        let top = AssetId::new();
+        let source = solid_source(&[(bottom, [255, 0, 0, 255]), (top, [0, 0, 255, 255])]);
+        let mut compositor = CpuCompositor::new(source);
+        let output = Resolution::new(2, 2).expect("resolution");
+        let request = RenderRequest {
+            frame: Frame::ZERO,
+            output,
+            quality: PreviewQuality::Full,
+            frame_rate: FrameRate::fps_30(),
+        };
+        let plan = RenderPlan {
+            frame: Frame::ZERO,
+            video_layers: vec![layer(bottom, Vec::new()), layer(top, Vec::new())],
+            audio_layers: Vec::new(),
+        };
+        let frame = compositor.render(&request, &plan).expect("render");
+        assert_eq!(
+            frame.rgba(),
+            &[
+                0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255
+            ]
+        );
+    }
+
+    #[test]
+    fn compositor_applies_opacity_from_a_static_parameter() {
+        let bottom = AssetId::new();
+        let top = AssetId::new();
+        let source = solid_source(&[(bottom, [0, 0, 0, 255]), (top, [255, 0, 0, 255])]);
+        let mut compositor = CpuCompositor::new(source);
+        let output = Resolution::new(1, 1).expect("resolution");
+        let request = RenderRequest {
+            frame: Frame::ZERO,
+            output,
+            quality: PreviewQuality::Full,
+            frame_rate: FrameRate::fps_30(),
+        };
+        let mut opacity = EffectInstance::from_definition(
+            &beacon_effects::builtin_effects()
+                .into_iter()
+                .find(|effect| effect.id.as_str() == "opacity")
+                .expect("opacity"),
+        );
+        opacity.set_parameter("amount", ParameterValue::Float(0.5));
+        let plan = RenderPlan {
+            frame: Frame::ZERO,
+            video_layers: vec![layer(bottom, Vec::new()), layer(top, vec![opacity])],
+            audio_layers: Vec::new(),
+        };
+        let frame = compositor.render(&request, &plan).expect("render");
+        assert_eq!(frame.rgba(), &[128, 0, 0, 255]);
     }
 
     #[test]

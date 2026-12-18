@@ -512,7 +512,9 @@ impl EffectInstance {
     #[must_use]
     pub fn value_at(&self, parameter: &str, frame: Frame) -> Option<ParameterValue> {
         let static_value = self.parameters.get(parameter)?;
-        let keyframes = self.keyframes.get(parameter)?;
+        let Some(keyframes) = self.keyframes.get(parameter) else {
+            return Some(static_value.clone());
+        };
         if keyframes.is_empty() {
             return Some(static_value.clone());
         }

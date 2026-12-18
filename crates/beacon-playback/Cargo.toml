@@ -1,0 +1,22 @@
+[package]
+name = "beacon-playback"
+description = "Real-time preview rendering, playback clock, and audio output for Beacon."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+beacon-audio.workspace = true
+beacon-core.workspace = true
+beacon-media.workspace = true
+beacon-project.workspace = true
+beacon-render.workspace = true
+cpal.workspace = true
+rtrb.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

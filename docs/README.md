@@ -26,6 +26,7 @@ Start here if you are new to the repository.
 - [ADR 0007](adr/0007-license.md) — MIT license.
 - [ADR 0008](adr/0008-media-backend.md) — FFmpeg sidecar for media ingestion.
 - [ADR 0009](adr/0009-mcp-stdio-server.md) — standalone MCP stdio server.
+- [ADR 0010](adr/0010-playback-render-export.md) — CPU compositor, playback clock, audio output, and FFmpeg export.
 
 ## Planning
 

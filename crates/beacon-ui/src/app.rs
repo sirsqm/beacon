@@ -1,9 +1,14 @@
 //! Main application shell and panels.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Instant;
 
+use beacon_audio::MediaAudioSource;
 use beacon_command::{Command, CommandResult, Editor, EntityRef};
 use beacon_core::{
     AssetId, ClipId, Frame, FrameRate, MarkerId, Resolution, SampleRate, TimeRange, TrackId,
@@ -11,12 +16,14 @@ use beacon_core::{
 use beacon_effects::{
     EffectInstance, EffectRegistry, KeyframeInterpolation, ParameterKind, ParameterValue,
 };
+use beacon_export::{ExportPreset, ExportReport, ExportRunError, export_project};
 use beacon_media::{
-    FfmpegSidecar, MediaAsset, MediaBackend, MediaError, MediaEvent, MediaJob, MediaKind,
-    MediaWorker, PreviewFrameRequest, Thumbnail, WaveformPeaks,
+    FfmpegSidecar, MediaAsset, MediaBackend, MediaEvent, MediaJob, MediaKind, MediaWorker,
+    WaveformPeaks,
 };
+use beacon_playback::{AudioOutput, PlaybackClock, RenderJob, RenderWorker, RenderedFrame};
 use beacon_project::{Project, ProjectSettings};
-use beacon_render::{PreviewQuality, plan_frame};
+use beacon_render::{MediaFrameSource, PreviewQuality, RenderRequest, plan_frame};
 use beacon_timeline::{Clip, MarkerColor, TrackKind};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke,
@@ -26,9 +33,6 @@ use eframe::egui::{
 use crate::demo;
 use crate::theme::{self, ACCENT, GRID, TEXT, TEXT_DIM};
 use crate::timeline_view::{self, ClipDrag, TimelineAction};
-
-const PREVIEW_CACHE_CAPACITY: usize = 24;
-const PREVIEW_MAX_WIDTH: u32 = 960;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Selection {
@@ -53,22 +57,34 @@ struct PendingImport {
     path: PathBuf,
 }
 
+enum ExportEvent {
+    Progress(f32),
+    Finished(Result<ExportReport, ExportRunError>),
+}
+
 /// The Beacon desktop application.
 pub(crate) struct BeaconApp {
     editor: Editor,
     registry: EffectRegistry,
     project_path: Option<PathBuf>,
     worker: Option<MediaWorker>,
+    backend: Option<Arc<dyn MediaBackend>>,
+    renderer: Option<RenderWorker>,
+    rendered_frame: Option<(RenderRequest, egui::TextureHandle)>,
+    pending_render: Option<(u64, RenderRequest)>,
+    failed_render: Option<(u64, RenderRequest)>,
+    render_generation: u64,
+    clock: PlaybackClock,
+    audio_output: Option<AudioOutput>,
+    export_rx: Option<Receiver<ExportEvent>>,
+    export_cancel: Option<Arc<AtomicBool>>,
+    export_progress: Option<f32>,
     pending_imports: HashMap<AssetId, PendingImport>,
     thumbnails: HashMap<AssetId, egui::TextureHandle>,
     waveforms: HashMap<AssetId, WaveformPeaks>,
-    preview_frames: HashMap<PreviewFrameRequest, egui::TextureHandle>,
-    preview_order: VecDeque<PreviewFrameRequest>,
-    pending_preview: Option<PreviewFrameRequest>,
     playhead: Frame,
     playing: bool,
     looping: bool,
-    play_accumulator: f64,
     selected: Option<Selection>,
     clip_name_edit: Option<(ClipId, String)>,
     marker_name_edit: Option<(MarkerId, String)>,
@@ -85,41 +101,63 @@ pub(crate) struct BeaconApp {
 impl BeaconApp {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
-        let (worker, backend_error) = match FfmpegSidecar::discover() {
+        let (worker, backend, backend_error) = match FfmpegSidecar::discover() {
             Ok(backend) => {
                 let backend: Arc<dyn MediaBackend> = Arc::new(backend);
-                (Some(MediaWorker::new(backend, 2, 32)), None)
+                (
+                    Some(MediaWorker::new(Arc::clone(&backend), 2, 32)),
+                    Some(backend),
+                    None,
+                )
             },
             Err(error) => (
+                None,
                 None,
                 Some(format!(
                     "Media backend unavailable: {error}. Install FFmpeg and restart Beacon."
                 )),
             ),
         };
-        Self::from_editor(Editor::new(demo::demo_project()), worker, backend_error)
+        Self::from_editor(
+            Editor::new(demo::demo_project()),
+            worker,
+            backend,
+            backend_error,
+        )
     }
 
     fn from_editor(
         editor: Editor,
         worker: Option<MediaWorker>,
+        backend: Option<Arc<dyn MediaBackend>>,
         startup_error: Option<String>,
     ) -> Self {
+        let renderer = backend
+            .as_ref()
+            .map(|backend| RenderWorker::new(Arc::clone(backend)));
+        let frame_rate = editor.project().settings().frame_rate();
         Self {
             editor,
             registry: EffectRegistry::with_builtins(),
             project_path: None,
             worker,
+            backend,
+            renderer,
+            rendered_frame: None,
+            pending_render: None,
+            failed_render: None,
+            render_generation: 0,
+            clock: PlaybackClock::new(frame_rate),
+            audio_output: None,
+            export_rx: None,
+            export_cancel: None,
+            export_progress: None,
             pending_imports: HashMap::new(),
             thumbnails: HashMap::new(),
             waveforms: HashMap::new(),
-            preview_frames: HashMap::new(),
-            preview_order: VecDeque::new(),
-            pending_preview: None,
             playhead: Frame::ZERO,
             playing: false,
             looping: false,
-            play_accumulator: 0.0,
             selected: None,
             clip_name_edit: None,
             marker_name_edit: None,
@@ -135,6 +173,8 @@ impl BeaconApp {
     }
 
     fn apply(&mut self, command: Command) -> Option<CommandResult> {
+        self.stop_playback();
+        self.invalidate_preview();
         let result = match self.editor.execute(&command) {
             Ok(result) => {
                 self.status = result.summary.clone();
@@ -149,6 +189,29 @@ impl BeaconApp {
         self.drag = None;
         self.validate_selection();
         result
+    }
+
+    fn undo(&mut self) {
+        self.stop_playback();
+        self.editor.undo();
+        self.invalidate_preview();
+        self.drag = None;
+        self.validate_selection();
+    }
+
+    fn redo(&mut self) {
+        self.stop_playback();
+        self.editor.redo();
+        self.invalidate_preview();
+        self.drag = None;
+        self.validate_selection();
+    }
+
+    fn invalidate_preview(&mut self) {
+        self.render_generation = self.render_generation.wrapping_add(1);
+        self.pending_render = None;
+        self.failed_render = None;
+        self.rendered_frame = None;
     }
 
     fn validate_selection(&mut self) {
@@ -218,6 +281,9 @@ impl BeaconApp {
     }
 
     fn select_adjacent_clip(&mut self, forward: bool) {
+        if self.playing {
+            self.stop_playback();
+        }
         let mut clips = self
             .editor
             .project()
@@ -446,6 +512,9 @@ impl BeaconApp {
     }
 
     fn jump_to_previous_marker(&mut self) {
+        if self.playing {
+            self.stop_playback();
+        }
         if let Some(marker) = self
             .editor
             .project()
@@ -460,6 +529,9 @@ impl BeaconApp {
     }
 
     fn jump_to_next_marker(&mut self) {
+        if self.playing {
+            self.stop_playback();
+        }
         if let Some(marker) = self
             .editor
             .project()
@@ -482,11 +554,287 @@ impl BeaconApp {
     }
 
     fn reset_view(&mut self) {
+        self.stop_playback();
         self.playhead = Frame::ZERO;
-        self.playing = false;
-        self.play_accumulator = 0.0;
         self.selected = None;
         self.drag = None;
+    }
+
+    fn media_paths(&self) -> HashMap<AssetId, PathBuf> {
+        self.editor
+            .project()
+            .media()
+            .iter()
+            .map(|asset| (asset.id(), asset.path().to_path_buf()))
+            .collect()
+    }
+
+    fn has_audio_tracks(&self) -> bool {
+        self.editor
+            .project()
+            .timeline()
+            .tracks()
+            .iter()
+            .any(|track| track.kind() == TrackKind::Audio && !track.clips().is_empty())
+    }
+
+    fn stop_playback(&mut self) {
+        self.clock.stop(Instant::now());
+        self.playing = false;
+        if let Some(mut audio) = self.audio_output.take() {
+            audio.stop();
+        }
+    }
+
+    fn poll_render_events(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        let mut closed = false;
+        if let Some(renderer) = &self.renderer {
+            loop {
+                match renderer.try_recv() {
+                    Ok(Some(event)) => events.push(event),
+                    Ok(None) => break,
+                    Err(_) => {
+                        closed = true;
+                        break;
+                    },
+                }
+            }
+        }
+        for event in events {
+            self.handle_rendered_frame(ctx, event);
+        }
+        if closed {
+            self.renderer = None;
+            self.pending_render = None;
+            if self.error.is_none() {
+                self.error = Some("The preview renderer stopped unexpectedly.".to_owned());
+            }
+        } else if self.pending_render.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+
+    fn handle_rendered_frame(&mut self, ctx: &egui::Context, rendered: RenderedFrame) {
+        if rendered.generation != self.render_generation {
+            return;
+        }
+        if self.pending_render.is_some_and(|(generation, request)| {
+            generation == rendered.generation && request == rendered.request
+        }) {
+            self.pending_render = None;
+        }
+        match rendered.result {
+            Ok(frame) => {
+                let resolution = frame.resolution();
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [resolution.width() as usize, resolution.height() as usize],
+                    frame.rgba(),
+                );
+                let texture = ctx.load_texture(
+                    "beacon-composite-preview",
+                    image,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.rendered_frame = Some((rendered.request, texture));
+                if self
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.starts_with("Preview render failed:"))
+                {
+                    self.error = None;
+                }
+            },
+            Err(error) => {
+                self.failed_render = Some((rendered.generation, rendered.request));
+                self.error = Some(format!("Preview render failed: {error}"));
+            },
+        }
+        ctx.request_repaint();
+    }
+
+    fn request_composited_frame(
+        &mut self,
+        ctx: &egui::Context,
+        request: RenderRequest,
+        plan: beacon_render::RenderPlan,
+        paths: HashMap<AssetId, PathBuf>,
+    ) {
+        let generation = self.render_generation;
+        if self
+            .failed_render
+            .is_some_and(|(failed_generation, failed_request)| {
+                failed_generation != generation || failed_request != request
+            })
+        {
+            self.failed_render = None;
+        }
+        if self
+            .pending_render
+            .is_some_and(|(pending_generation, pending_request)| {
+                pending_generation == generation && pending_request == request
+            })
+            || self
+                .rendered_frame
+                .as_ref()
+                .is_some_and(|(rendered, _)| *rendered == request)
+            || self
+                .failed_render
+                .is_some_and(|(failed_generation, failed_request)| {
+                    failed_generation == generation && failed_request == request
+                })
+        {
+            return;
+        }
+        let Some(renderer) = &self.renderer else {
+            return;
+        };
+        match renderer.submit(RenderJob {
+            generation,
+            request,
+            plan,
+            paths,
+        }) {
+            Ok(()) => {
+                self.pending_render = Some((generation, request));
+                ctx.request_repaint();
+            },
+            Err(beacon_playback::RenderWorkerError::Busy) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            },
+            Err(error) => self.error = Some(format!("Preview render failed: {error}")),
+        }
+    }
+
+    fn poll_export(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        let mut disconnected = false;
+        if let Some(rx) = &self.export_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(event) => events.push(event),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    },
+                }
+            }
+        }
+        for event in events {
+            match event {
+                ExportEvent::Progress(progress) => self.export_progress = Some(progress),
+                ExportEvent::Finished(result) => {
+                    self.export_rx = None;
+                    self.export_cancel = None;
+                    self.export_progress = None;
+                    match result {
+                        Ok(report) => {
+                            self.status = format!(
+                                "Exported {} frames to {}",
+                                report.frames,
+                                report.output.display()
+                            );
+                            self.error = None;
+                        },
+                        Err(ExportRunError::Cancelled) => {
+                            self.status = "Export cancelled.".to_owned();
+                        },
+                        Err(error) => self.error = Some(format!("Export failed: {error}")),
+                    }
+                },
+            }
+        }
+        if disconnected && self.export_rx.is_some() {
+            self.export_rx = None;
+            self.export_cancel = None;
+            self.export_progress = None;
+            self.error = Some("Export failed: the export worker stopped unexpectedly".to_owned());
+        }
+        if self.export_rx.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn start_export(&mut self) {
+        if self.export_rx.is_some() {
+            self.status = "An export is already running.".to_owned();
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            self.error = Some("The FFmpeg backend is unavailable.".to_owned());
+            return;
+        };
+        let default_name = self
+            .project_path
+            .as_ref()
+            .and_then(|path| path.file_stem())
+            .and_then(|name| name.to_str())
+            .map_or_else(
+                || "beacon-export.mp4".to_owned(),
+                |name| format!("{name}.mp4"),
+            );
+        let Some(mut output) = rfd::FileDialog::new()
+            .add_filter("MP4 video", &["mp4"])
+            .set_file_name(default_name)
+            .save_file()
+        else {
+            return;
+        };
+        if output.extension().is_none() {
+            output.set_extension("mp4");
+        }
+        self.stop_playback();
+        let settings = match ExportPreset::h264_source(self.editor.project()) {
+            Ok(preset) => preset.settings,
+            Err(error) => {
+                self.error = Some(format!("Export settings: {error}"));
+                return;
+            },
+        };
+        let project = self.editor.project().clone();
+        let paths = self.media_paths();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let thread_cancel = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let thread_output = output.clone();
+        let spawned = thread::Builder::new()
+            .name("beacon-export".to_owned())
+            .spawn(move || {
+                let frame_source = MediaFrameSource::new(Arc::clone(&backend), paths.clone());
+                let audio_source = MediaAudioSource::new(backend, paths);
+                let progress_tx = tx.clone();
+                let mut progress = move |value| {
+                    let _ = progress_tx.send(ExportEvent::Progress(value));
+                };
+                let result = export_project(
+                    &project,
+                    &settings,
+                    &thread_output,
+                    frame_source,
+                    audio_source,
+                    &mut progress,
+                    &thread_cancel,
+                );
+                let _ = tx.send(ExportEvent::Finished(result));
+            });
+        match spawned {
+            Ok(_) => {
+                self.export_rx = Some(rx);
+                self.export_cancel = Some(cancel);
+                self.export_progress = Some(0.0);
+                self.error = None;
+                self.status = format!("Exporting to {}", output.display());
+            },
+            Err(error) => self.error = Some(format!("Failed to start export: {error}")),
+        }
+    }
+
+    fn cancel_export(&mut self) {
+        if let Some(cancel) = &self.export_cancel {
+            cancel.store(true, Ordering::Relaxed);
+            self.status = "Cancelling export…".to_owned();
+        }
     }
 
     fn new_project(&mut self) {
@@ -516,25 +864,13 @@ impl BeaconApp {
     fn forget_asset_cache(&mut self, asset_id: AssetId) {
         self.thumbnails.remove(&asset_id);
         self.waveforms.remove(&asset_id);
-        self.preview_frames
-            .retain(|request, _| request.asset_id != asset_id);
-        self.preview_order
-            .retain(|request| request.asset_id != asset_id);
-        if self
-            .pending_preview
-            .is_some_and(|request| request.asset_id == asset_id)
-        {
-            self.pending_preview = None;
-        }
     }
 
     fn clear_media_cache(&mut self) {
         self.pending_imports.clear();
         self.thumbnails.clear();
         self.waveforms.clear();
-        self.preview_frames.clear();
-        self.preview_order.clear();
-        self.pending_preview = None;
+        self.invalidate_preview();
     }
 
     fn open_project(&mut self) {
@@ -765,92 +1101,13 @@ impl BeaconApp {
                 },
                 Err(error) => self.error = Some(format!("Thumbnail failed: {error}")),
             },
-            MediaEvent::PreviewFrameReady { request, result } => {
-                if self.pending_preview == Some(request) {
-                    self.pending_preview = None;
-                }
-                if self
-                    .editor
-                    .project()
-                    .media()
-                    .get(request.asset_id)
-                    .is_none()
-                {
-                    return;
-                }
-                match result {
-                    Ok(thumbnail) => self.store_preview_frame(ctx, request, thumbnail),
-                    Err(error) => self.error = Some(format!("Preview frame failed: {error}")),
-                }
-                ctx.request_repaint();
-            },
+            MediaEvent::PreviewFrameReady { .. } => {},
             MediaEvent::WaveformReady { asset_id, result } => match result {
                 Ok(waveform) => {
                     self.waveforms.insert(asset_id, waveform);
                 },
                 Err(error) => self.error = Some(format!("Waveform failed: {error}")),
             },
-        }
-    }
-
-    fn store_preview_frame(
-        &mut self,
-        ctx: &egui::Context,
-        request: PreviewFrameRequest,
-        thumbnail: Thumbnail,
-    ) {
-        let resolution = thumbnail.resolution();
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [resolution.width() as usize, resolution.height() as usize],
-            thumbnail.rgba(),
-        );
-        let texture = ctx.load_texture(
-            format!(
-                "beacon-preview-{}-{}-{}",
-                request.asset_id,
-                request.source_frame.get(),
-                request.max_width
-            ),
-            image,
-            egui::TextureOptions::LINEAR,
-        );
-        if self.preview_frames.insert(request, texture).is_none() {
-            self.preview_order.push_back(request);
-        }
-        while self.preview_order.len() > PREVIEW_CACHE_CAPACITY {
-            if let Some(evicted) = self.preview_order.pop_front() {
-                self.preview_frames.remove(&evicted);
-            }
-        }
-    }
-
-    fn request_preview_frame(
-        &mut self,
-        ctx: &egui::Context,
-        request: PreviewFrameRequest,
-        path: PathBuf,
-        at_seconds: f64,
-    ) {
-        if self.playing
-            || self.pending_preview.is_some()
-            || self.preview_frames.contains_key(&request)
-        {
-            return;
-        }
-        let Some(worker) = &self.worker else {
-            return;
-        };
-        match worker.submit(MediaJob::PreviewFrame {
-            request,
-            path,
-            at_seconds,
-        }) {
-            Ok(()) => {
-                self.pending_preview = Some(request);
-                ctx.request_repaint();
-            },
-            Err(MediaError::WorkerBusy) => {},
-            Err(error) => self.error = Some(format!("Preview frame failed: {error}")),
         }
     }
 
@@ -866,6 +1123,7 @@ impl BeaconApp {
             })
     }
 
+    #[cfg(test)]
     fn wrap_playback(&self, next: Frame) -> (Frame, bool) {
         let (start, end) = self.playback_bounds();
         if next >= end {
@@ -880,30 +1138,73 @@ impl BeaconApp {
     }
 
     fn toggle_playback(&mut self) {
+        if self.playing {
+            self.stop_playback();
+            return;
+        }
         let (start, end) = self.playback_bounds();
-        if !self.playing && (self.playhead < start || self.playhead >= end) {
+        if start >= end {
+            self.status = "There is no timeline range to play.".to_owned();
+            return;
+        }
+        if self.playhead < start || self.playhead >= end {
             self.playhead = start;
         }
-        self.playing = !self.playing;
+        let audio = if self.has_audio_tracks()
+            && let Some(backend) = self.backend.clone()
+        {
+            match AudioOutput::start(
+                self.editor.project(),
+                backend,
+                self.media_paths(),
+                start,
+                end,
+                self.playhead,
+                self.looping,
+            ) {
+                Ok(audio) => Some(audio),
+                Err(error) => {
+                    self.status = format!("Playing video without audio: {error}");
+                    None
+                },
+            }
+        } else {
+            None
+        };
+        let frame_rate = self.editor.project().settings().frame_rate();
+        self.clock = PlaybackClock::new(frame_rate);
+        self.clock.start(
+            self.playhead,
+            TimeRange::new(start, end),
+            self.looping,
+            Instant::now(),
+        );
+        self.playing = true;
+        match audio {
+            Some(mut output) => match output.play() {
+                Ok(()) => self.audio_output = Some(output),
+                Err(error) => {
+                    output.stop();
+                    self.status = format!("Playing video without audio: {error}");
+                },
+            },
+            None => self.audio_output = None,
+        }
     }
 
     fn advance_playback(&mut self, ctx: &egui::Context) {
         if !self.playing {
             return;
         }
-        let frame_rate = self.editor.project().settings().frame_rate();
-        let delta = f64::from(ctx.input(|input| input.stable_dt).min(0.1));
-        self.play_accumulator += delta * frame_rate.fps();
-        let advance = self.play_accumulator.floor();
-        if advance >= 1.0 {
-            self.play_accumulator -= advance;
-            let next = self.playhead.saturating_add(Frame::new(advance as u64));
-            let (playhead, playing) = self.wrap_playback(next);
-            self.playhead = playhead;
-            self.playing = playing;
-            if !playing {
-                self.play_accumulator = 0.0;
+        let now = Instant::now();
+        let position = self.clock.position(now);
+        self.playhead = position.frame;
+        if !position.playing {
+            self.playing = false;
+            if let Some(mut audio) = self.audio_output.take() {
+                audio.stop();
             }
+            self.clock.stop(now);
         }
         ctx.request_repaint();
     }
@@ -979,14 +1280,10 @@ impl BeaconApp {
         });
 
         if undo {
-            self.editor.undo();
-            self.drag = None;
-            self.validate_selection();
+            self.undo();
         }
         if redo {
-            self.editor.redo();
-            self.drag = None;
-            self.validate_selection();
+            self.redo();
         }
         if copy {
             self.copy_selected();
@@ -1001,9 +1298,15 @@ impl BeaconApp {
             self.toggle_playback();
         }
         if home {
+            if self.playing {
+                self.stop_playback();
+            }
             self.playhead = Frame::ZERO;
         }
         if left || right {
+            if self.playing {
+                self.stop_playback();
+            }
             let step = if modifiers.shift {
                 Frame::from_seconds(1.0, self.editor.project().settings().frame_rate())
             } else {
@@ -1056,6 +1359,10 @@ impl BeaconApp {
         }
         if loop_toggle {
             self.looping = !self.looping;
+            if self.playing {
+                self.stop_playback();
+                self.toggle_playback();
+            }
         }
         if previous_marker {
             self.jump_to_previous_marker();
@@ -1163,6 +1470,20 @@ impl BeaconApp {
             if ui.button("Save as").clicked() {
                 self.save_project_as();
             }
+            if self.export_rx.is_some() {
+                if ui.button("Cancel export").clicked() {
+                    self.cancel_export();
+                }
+                if let Some(progress) = self.export_progress {
+                    ui.label(
+                        RichText::new(format!("Export {:.0}%", progress * 100.0))
+                            .small()
+                            .color(TEXT_DIM),
+                    );
+                }
+            } else if ui.button("Export…").clicked() {
+                self.start_export();
+            }
             ui.separator();
             let can_undo = self.editor.can_undo();
             let can_redo = self.editor.can_redo();
@@ -1170,15 +1491,13 @@ impl BeaconApp {
                 .add_enabled(can_undo, egui::Button::new("Undo"))
                 .clicked()
             {
-                self.editor.undo();
-                self.validate_selection();
+                self.undo();
             }
             if ui
                 .add_enabled(can_redo, egui::Button::new("Redo"))
                 .clicked()
             {
-                self.editor.redo();
-                self.validate_selection();
+                self.redo();
             }
             ui.separator();
             if ui
@@ -1193,6 +1512,10 @@ impl BeaconApp {
                 .clicked()
             {
                 self.looping = !self.looping;
+                if self.playing {
+                    self.stop_playback();
+                    self.toggle_playback();
+                }
             }
             ui.label(
                 RichText::new(self.timecode(self.playhead))
@@ -1447,6 +1770,9 @@ impl BeaconApp {
                     }
                 } else {
                     if ui.small_button(marker.name()).clicked() {
+                        if self.playing {
+                            self.stop_playback();
+                        }
                         self.playhead = marker.frame();
                     }
                     if ui.small_button("Rename").clicked() {
@@ -1850,36 +2176,62 @@ impl BeaconApp {
         let rect = response.rect;
         painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(12, 13, 16));
 
-        let project = self.editor.project();
-        let settings = project.settings();
-        let project_name = project.name().to_owned();
-        let plan = plan_frame(project, self.playhead);
         let quality = PreviewQuality::Half;
-        let output = quality.resolution(settings.resolution());
-        let preview_request = plan.video_layers.last().and_then(|layer| {
-            let asset = project.media().get(layer.asset_id)?;
-            Some((
-                PreviewFrameRequest {
-                    asset_id: layer.asset_id,
-                    source_frame: layer.source_frame,
-                    max_width: output.width().min(PREVIEW_MAX_WIDTH),
-                },
-                asset.path().to_path_buf(),
-                layer.source_frame.as_seconds(settings.frame_rate()),
-            ))
-        });
-        let preview_texture = preview_request
+        let (request, plan, fallback_texture, project_name, frame_rate, output, missing_media) = {
+            let project = self.editor.project();
+            let settings = project.settings();
+            let plan = plan_frame(project, self.playhead);
+            let missing_media = plan.video_layers.iter().any(|layer| {
+                project
+                    .media()
+                    .get(layer.asset_id)
+                    .is_none_or(|asset| !asset.path().is_file())
+            });
+            let fallback = plan
+                .video_layers
+                .last()
+                .and_then(|layer| self.thumbnails.get(&layer.asset_id).cloned());
+            (
+                RenderRequest::preview(project, self.playhead, quality),
+                plan,
+                fallback,
+                project.name().to_owned(),
+                settings.frame_rate(),
+                quality.resolution(settings.resolution()),
+                missing_media,
+            )
+        };
+        if !plan.video_layers.is_empty() && !missing_media {
+            let media = self.editor.project().media();
+            let paths = plan
+                .video_layers
+                .iter()
+                .filter_map(|layer| {
+                    media
+                        .get(layer.asset_id)
+                        .map(|asset| (layer.asset_id, asset.path().to_path_buf()))
+                })
+                .collect();
+            self.request_composited_frame(ui.ctx(), request, plan.clone(), paths);
+        }
+        let current_rendered = self
+            .rendered_frame
             .as_ref()
-            .and_then(|(request, _, _)| self.preview_frames.get(request).cloned());
-        let fallback_texture = plan
-            .video_layers
-            .last()
-            .and_then(|layer| self.thumbnails.get(&layer.asset_id).cloned());
-        let decoding = preview_request
+            .is_some_and(|(rendered, _)| *rendered == request);
+        let failed_current = self
+            .failed_render
+            .is_some_and(|(generation, failed_request)| {
+                generation == self.render_generation && failed_request == request
+            });
+        let preview_texture = self
+            .rendered_frame
             .as_ref()
-            .is_some_and(|(request, _, _)| self.pending_preview == Some(*request));
+            .filter(|(rendered, _)| *rendered == request)
+            .map(|(_, texture)| texture.clone())
+            .or(fallback_texture);
+        let rendering = self.renderer.is_some() && !current_rendered;
 
-        let aspect = settings.resolution().aspect_ratio() as f32;
+        let aspect = output.aspect_ratio() as f32;
         let inner = rect.shrink(24.0);
         let size = if inner.width() / inner.height() > aspect {
             vec2(inner.height() * aspect, inner.height())
@@ -1899,7 +2251,7 @@ impl BeaconApp {
             StrokeKind::Inside,
         );
 
-        if let Some(texture) = preview_texture.as_ref().or(fallback_texture.as_ref()) {
+        if let Some(texture) = preview_texture.as_ref() {
             painter.image(
                 texture.id(),
                 video_rect,
@@ -1907,10 +2259,14 @@ impl BeaconApp {
                 Color32::WHITE,
             );
         } else {
-            let headline = if plan.is_empty() {
-                "No media at the playhead".to_owned()
-            } else if decoding {
-                "Decoding preview frame…".to_owned()
+            let headline = if plan.video_layers.is_empty() {
+                "No video at the playhead".to_owned()
+            } else if missing_media {
+                "Media is offline".to_owned()
+            } else if self.renderer.is_none() || failed_current {
+                "Preview unavailable".to_owned()
+            } else if rendering {
+                "Compositing preview…".to_owned()
             } else {
                 format!(
                     "{} video layer(s) · {} audio layer(s)",
@@ -1942,14 +2298,10 @@ impl BeaconApp {
         painter.text(
             video_rect.left_top() + vec2(10.0, 8.0),
             Align2::LEFT_TOP,
-            format!("{}  ·  {}", project_name, settings.frame_rate().fps()),
+            format!("{}  ·  {}", project_name, frame_rate.fps()),
             FontId::proportional(12.0),
             TEXT_DIM,
         );
-
-        if let Some((request, path, at_seconds)) = preview_request {
-            self.request_preview_frame(ui.ctx(), request, path, at_seconds);
-        }
     }
 
     fn timeline_panel(&mut self, ui: &mut egui::Ui) {
@@ -2137,16 +2489,27 @@ impl BeaconApp {
             self.snap_enabled,
         );
         match action {
-            Some(TimelineAction::Scrub(frame)) => self.playhead = frame,
+            Some(TimelineAction::Scrub(frame)) => {
+                if self.playing {
+                    self.stop_playback();
+                }
+                self.playhead = frame;
+            },
             Some(TimelineAction::Select {
                 track_id,
                 clip_id,
                 frame,
             }) => {
+                if self.playing {
+                    self.stop_playback();
+                }
                 self.playhead = frame;
                 self.selected = Some(Selection { track_id, clip_id });
             },
             Some(TimelineAction::BeginClipDrag(drag)) => {
+                if self.playing {
+                    self.stop_playback();
+                }
                 self.selected = Some(Selection {
                     track_id: drag.track_id,
                     clip_id: drag.clip_id,
@@ -2220,10 +2583,21 @@ fn paint_waveform(ui: &mut egui::Ui, peaks: &[f32]) {
     }
 }
 
+impl Drop for BeaconApp {
+    fn drop(&mut self) {
+        self.stop_playback();
+        if let Some(cancel) = &self.export_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 impl eframe::App for BeaconApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.advance_playback(ui.ctx());
         self.poll_media_events(ui.ctx());
+        self.poll_render_events(ui.ctx());
+        self.poll_export(ui.ctx());
         if self.worker.is_some() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(200));
@@ -2258,7 +2632,7 @@ mod tests {
     use super::*;
 
     fn test_app() -> BeaconApp {
-        BeaconApp::from_editor(Editor::new(demo::demo_project()), None, None)
+        BeaconApp::from_editor(Editor::new(demo::demo_project()), None, None, None)
     }
 
     #[test]
@@ -2642,23 +3016,5 @@ mod tests {
                 .is_none()
         );
         assert!(app.selected.is_none());
-    }
-
-    #[test]
-    fn preview_cache_evicts_old_frames() {
-        let mut app = test_app();
-        let ctx = egui::Context::default();
-        let resolution = Resolution::new(1, 1).expect("resolution");
-        for index in 0..=PREVIEW_CACHE_CAPACITY {
-            let request = PreviewFrameRequest {
-                asset_id: AssetId::new(),
-                source_frame: Frame::new(index as u64),
-                max_width: 1,
-            };
-            let thumbnail = Thumbnail::new(resolution, vec![0, 0, 0, 255]).expect("thumbnail");
-            app.store_preview_frame(&ctx, request, thumbnail);
-        }
-        assert_eq!(app.preview_frames.len(), PREVIEW_CACHE_CAPACITY);
-        assert_eq!(app.preview_order.len(), PREVIEW_CACHE_CAPACITY);
     }
 }

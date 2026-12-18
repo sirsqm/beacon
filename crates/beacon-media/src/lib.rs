@@ -24,6 +24,16 @@ pub use media::{AudioProperties, MediaAsset, MediaInfo, MediaKind, MediaLibrary}
 pub use probe::{MediaBackend, MediaProbe};
 pub use worker::{MediaEvent, MediaJob, MediaWorker, PreviewFrameRequest};
 
+/// Returns the FFmpeg binary configured for this process.
+///
+/// `BEACON_FFMPEG` takes precedence over `PATH`, matching `FfmpegSidecar`.
+#[must_use]
+pub fn ffmpeg_binary() -> std::path::PathBuf {
+    std::env::var_os("BEACON_FFMPEG")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("ffmpeg"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

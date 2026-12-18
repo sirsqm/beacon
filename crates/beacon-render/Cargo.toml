@@ -1,6 +1,6 @@
 [package]
 name = "beacon-render"
-description = "Frame planning and rendering interfaces for Beacon."
+description = "Frame planning, CPU compositing, and render interfaces for Beacon."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,10 +13,9 @@ beacon-core.workspace = true
 beacon-effects.workspace = true
 beacon-project.workspace = true
 beacon-timeline.workspace = true
+beacon-media.workspace = true
 serde.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-beacon-media.workspace = true

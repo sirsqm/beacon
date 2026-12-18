@@ -1,6 +1,6 @@
 [package]
 name = "beacon-audio"
-description = "Audio buffers, gain, and mixing primitives for Beacon."
+description = "Audio buffers, gain, and timeline mixing for Beacon."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,10 @@ repository.workspace = true
 
 [dependencies]
 beacon-core.workspace = true
+beacon-effects.workspace = true
+beacon-media.workspace = true
+beacon-project.workspace = true
+beacon-timeline.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

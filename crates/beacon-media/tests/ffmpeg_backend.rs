@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use beacon_core::{AssetId, Frame, FrameRate, Resolution};
 use beacon_media::{
-    FfmpegSidecar, MediaBackend, MediaEvent, MediaJob, MediaKind, MediaProbe, MediaWorker,
-    PreviewFrameRequest,
+    AudioProperties, FfmpegSidecar, MediaBackend, MediaEvent, MediaJob, MediaKind, MediaProbe,
+    MediaWorker, PreviewFrameRequest,
 };
 
 struct Fixture {
@@ -49,7 +49,7 @@ fn fixture() -> Option<Fixture> {
     fs::create_dir_all(&directory).ok()?;
     let path = directory.join("fixture.mp4");
     let ffmpeg = std::env::var_os("BEACON_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
-    let status = Command::new(ffmpeg)
+    let status = match Command::new(ffmpeg)
         .args([
             "-y",
             "-v",
@@ -77,7 +77,13 @@ fn fixture() -> Option<Fixture> {
         ])
         .arg(&path)
         .status()
-        .ok()?;
+    {
+        Ok(status) => status,
+        Err(_) => {
+            let _ = fs::remove_dir_all(&directory);
+            return None;
+        },
+    };
     if !status.success() {
         let _ = fs::remove_dir_all(&directory);
         return None;
@@ -257,4 +263,36 @@ fn worker_decodes_preview_frames() {
     let thumbnail = decoded.expect("preview result").expect("preview frame");
     assert_eq!(thumbnail.resolution().width(), 64);
     assert_eq!(thumbnail.rgba().len(), 64 * 36 * 4);
+}
+
+#[test]
+fn decodes_scaled_frames_and_audio_ranges() {
+    let Some(backend) = backend() else {
+        return;
+    };
+    let Some(fixture) = fixture() else {
+        eprintln!("skipping FFmpeg test: fixture generation failed");
+        return;
+    };
+    let resolution = Resolution::new(80, 45).expect("resolution");
+    let frame = backend
+        .decode_frame(&fixture.path, 0.25, resolution)
+        .expect("frame");
+    assert_eq!(frame.resolution(), resolution);
+    assert_eq!(frame.rgba().len(), 80 * 45 * 4);
+    assert!(
+        frame
+            .rgba()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[0] > 0)
+    );
+
+    let properties = AudioProperties::new(beacon_core::SampleRate::hz_48k(), 2).expect("audio");
+    let audio = backend
+        .decode_audio(&fixture.path, 0.0, 0.25, properties)
+        .expect("audio");
+    assert_eq!(audio.properties(), properties);
+    assert!(audio.samples().len() >= 20_000);
 }

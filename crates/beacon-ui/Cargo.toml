@@ -11,11 +11,14 @@ repository.workspace = true
 [dependencies]
 beacon-ai.workspace = true
 beacon-command.workspace = true
+beacon-audio.workspace = true
 beacon-core.workspace = true
 beacon-effects.workspace = true
 beacon-media.workspace = true
 beacon-project.workspace = true
 beacon-render.workspace = true
+beacon-playback.workspace = true
+beacon-export.workspace = true
 beacon-timeline.workspace = true
 eframe.workspace = true
 rfd.workspace = true

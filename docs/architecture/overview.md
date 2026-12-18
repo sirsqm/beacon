@@ -32,6 +32,7 @@ flowchart TB
         RENDER[beacon-render]
         EXPORT[beacon-export]
         AUDIO[beacon-audio]
+        PLAYBACK[beacon-playback]
     end
     subgraph Foundation
         CORE[beacon-core]
@@ -47,7 +48,19 @@ flowchart TB
     PROJECT --> MEDIA
     TIMELINE --> EFFECTS
     RENDER --> PROJECT
+    RENDER --> MEDIA
+    PLAYBACK --> RENDER
+    PLAYBACK --> AUDIO
+    PLAYBACK --> PROJECT
+    PLAYBACK --> MEDIA
+    EXPORT --> RENDER
+    EXPORT --> AUDIO
     EXPORT --> PROJECT
+    EXPORT --> MEDIA
+    AUDIO --> PROJECT
+    AUDIO --> MEDIA
+    AUDIO --> TIMELINE
+    AUDIO --> EFFECTS
     TIMELINE --> CORE
     MEDIA --> CORE
     EFFECTS --> CORE
@@ -95,11 +108,23 @@ Editing decisions use frames.
 ## Render and audio boundary
 
 `beacon-render::plan_frame` converts the project at a frame into ordered video
-and audio layers, including source frame offsets and effect chains. A renderer
-implements `FrameRenderer`; it does not interpret tracks or clips.
+and audio layers, including source frame offsets and effect chains. `CpuCompositor`
+consumes a `FrameSource`, decodes each layer at the requested output resolution,
+applies opacity/brightness/saturation, and blends the layers bottom to top.
+`MediaFrameSource` adapts a `MediaBackend` and the project media paths to that
+trait. A future GPU renderer can consume the same `RenderPlan`.
 
-`beacon-audio` provides deterministic buffer and gain arithmetic. Device output,
-resampling, and clock synchronization are future backend responsibilities.
+`beacon-audio` provides deterministic buffer arithmetic, gain, and
+`mix_timeline`. The mixer walks audio tracks in order, applies track mute/solo,
+clip enablement, `audio-gain`, and source offsets, converts frame boundaries to
+sample positions, then mixes decoded ranges into one interleaved buffer.
+`MediaAudioSource` adapts a `MediaBackend` to the mixer.
+
+`beacon-playback` owns real-time concerns: a monotonic `PlaybackClock`, a
+single-thread `RenderWorker` that composites frames asynchronously, and an
+`AudioOutput` that feeds a pre-mixed range to a `cpal` device stream through a
+lock-free ring buffer. The UI submits render jobs, drops stale frames, and stops
+audio when playback ends or the timeline changes.
 
 ## Media boundary
 
@@ -110,14 +135,17 @@ waveform jobs and returns typed events to the caller.
 
 The default backend is the FFmpeg sidecar (`FfmpegSidecar`). It shells out to
 `ffmpeg` and `ffprobe`, so Beacon builds without FFmpeg development headers and
-keeps unsafe FFI out of the crate graph. The sidecar is intended for ingestion,
-not real-time playback; a future FFmpeg bindings backend will implement the same
-traits for playback and frame-accurate decoding. See
-[ADR 0008](../adr/0008-media-backend.md).
+keeps codec FFI out of the crate graph. The sidecar handles ingestion, scaled
+preview decode, audio range decode, and export input. It is not a streaming
+decoder, so preview playback drops frames when a decode cannot keep up; a future
+FFmpeg bindings backend will implement the same traits for lower-latency
+playback. See [ADR 0008](../adr/0008-media-backend.md).
 
-The desktop preview requests decoded frames at the paused playhead and keeps a
-bounded texture cache. While playback runs it reuses cached frames or falls back
-to the asset thumbnail; real-time compositing is Phase 2 work.
+The desktop preview submits the current `RenderPlan` to the playback render
+worker and displays the latest completed composite. During playback the
+wall-clock playhead advances independently, so a slow decode drops frames
+instead of slowing the clock. The preview falls back to an asset thumbnail while
+the first composite is pending.
 
 Media paths inside the project directory are saved relative to the project file
 and resolved against it on load. Media outside the project directory keeps an
@@ -127,19 +155,35 @@ handles.
 ## Export boundary
 
 `beacon-export` defines validated container/codec settings, presets, and an
-explicit export job state machine. An encoder backend will consume these types;
-the current crate does not claim to encode media.
+explicit export job state machine. `export_project` renders the selected range
+with `CpuCompositor`, mixes audio with `mix_timeline`, and streams both to an
+FFmpeg child process. Video is written as raw RGBA to standard input; audio is
+written as interleaved f32 PCM to a temporary file. FFmpeg writes to a temporary
+sibling of the destination, which is renamed into place only after a successful
+encode, so a failed or cancelled job does not leave a partial output that looks
+finished. The runner reports progress, honours a cancellation flag, and returns
+a structured report. The UI runs it on a background thread and polls progress
+events.
+
+The default preset is H.264/AAC MP4. The settings model already describes other
+codecs and containers, but each additional path needs an explicit fixture and
+regression test before it is considered supported.
 
 ## Threading and performance
 
 The application layer owns the project document on the UI thread. Media work
-already runs through a bounded worker, and future work will follow these rules:
+runs through a bounded worker, preview compositing through `RenderWorker`, and
+export through a dedicated background thread. These rules keep the boundary
+predictable:
 
 - The project document remains owned by one thread or actor.
 - Media decoding, rendering, and encoding run on worker threads and communicate
   through explicit requests and results.
-- UI never blocks on media I/O or export.
+- UI never blocks on media I/O or export; audio pre-mixing is the one deliberate
+  exception in the current preview path.
 - Shared immutable snapshots are preferred over shared mutable state.
+- Render jobs carry an owned `RenderPlan` and asset path map, so the worker never
+  reads the live document.
 
 See [ADR 0002](../adr/0002-workspace-boundaries.md) for the boundary rationale and
 [workspace.md](workspace.md) for crate-level details.

@@ -17,12 +17,17 @@ beacon-media = { path = "crates/beacon-media" }
 beacon-timeline = { path = "crates/beacon-timeline" }
 beacon-project = { path = "crates/beacon-project" }
 beacon-render = { path = "crates/beacon-render" }
+beacon-audio = { path = "crates/beacon-audio" }
+beacon-export = { path = "crates/beacon-export" }
+beacon-playback = { path = "crates/beacon-playback" }
 beacon-command = { path = "crates/beacon-command" }
 beacon-ai = { path = "crates/beacon-ai" }
 beacon-ui = { path = "crates/beacon-ui" }
 
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "wgpu", "x11"] }
+cpal = "0.18.2"
 rfd = "0.18.0"
+rtrb = "0.4.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"

@@ -1,6 +1,6 @@
 [package]
 name = "beacon-export"
-description = "Export settings, presets, and job state management for Beacon."
+description = "Validated export settings and FFmpeg-backed rendering for Beacon."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,8 +10,11 @@ repository.workspace = true
 
 [dependencies]
 uuid.workspace = true
+beacon-audio.workspace = true
 beacon-core.workspace = true
+beacon-media.workspace = true
 beacon-project.workspace = true
+beacon-render.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
@@ -19,4 +22,5 @@ thiserror.workspace = true
 workspace = true
 
 [dev-dependencies]
+beacon-timeline.workspace = true
 serde_json.workspace = true

@@ -13,8 +13,12 @@ responsibility, and declares its dependencies explicitly.
    dispatch without depending on a UI.
 5. `beacon-mcp` depends on `beacon-ai`, `beacon-command`, and `beacon-project`;
    it never depends on `beacon-ui` or `beacon-app`.
-6. `beacon-ui` may depend on domain, command, and AI crates.
-7. No cycles are permitted.
+6. `beacon-playback` depends on render, audio, media, project, and core. It is
+   platform-facing but UI-independent.
+7. `beacon-export` depends on render, audio, media, project, and core. It runs
+   the FFmpeg sidecar and never depends on the UI or playback.
+8. `beacon-ui` may depend on domain, command, playback, export, and AI crates.
+9. No cycles are permitted.
 
 ## Crates
 
@@ -36,13 +40,16 @@ ease interpolation. Pixel and sample processing belong to render/audio backends.
 `MediaAsset` metadata, `MediaLibrary`, `MediaKind`, audio properties, probe and
 decoder traits, the bounded `MediaWorker`, and the default `FfmpegSidecar`
 backend. The sidecar covers probing, thumbnails, preview frames, waveform peaks,
-and non-real-time decode. Real-time playback will use a bindings backend behind
-the same traits.
+scaled frame decode, target-format audio range decode, and non-real-time decode.
+A future bindings backend can implement the same traits for lower-latency
+playback.
 
 ### `beacon-audio`
 
-`AudioFormat`, `AudioBuffer`, `Gain`, and deterministic mixing. Useful for
-mixdown tests and future playback/export backends.
+`AudioFormat`, `AudioBuffer`, `Gain`, `AudioSource`, `MediaAudioSource`, and
+`mix_timeline`. The mixer is deterministic and testable: it applies track
+mute/solo, clip enablement, source offsets, and `audio-gain`, then mixes into one
+interleaved buffer. Device output lives in `beacon-playback`.
 
 ### `beacon-timeline`
 
@@ -59,13 +66,27 @@ file.
 
 ### `beacon-render`
 
-`RenderPlan`, `VideoLayer`, `AudioLayer`, `RenderRequest`, `PreviewQuality`, and
-the `FrameRenderer` trait. `plan_frame` is pure and testable.
+`RenderPlan`, `VideoLayer`, `AudioLayer`, `RenderRequest`, `PreviewQuality`, the
+`FrameRenderer` trait, `FrameSource`, `MediaFrameSource`, and `CpuCompositor`.
+`plan_frame` is pure and testable. `CpuCompositor` applies opacity, brightness,
+and saturation and blends RGBA layers bottom to top; it is the reference path
+for preview and export.
+
+### `beacon-playback`
+
+`PlaybackClock` (monotonic wall-clock playback with work-range looping),
+`RenderWorker` (one background compositor thread with a single-slot queue), and
+`AudioOutput` (pre-mixed `cpal` stream fed through a lock-free `rtrb` ring
+buffer). The crate keeps real-time policy out of the UI and out of the domain
+model.
 
 ### `beacon-export`
 
-`Container`, `VideoCodec`, `AudioCodec`, `ExportSettings`, `ExportPreset`, and
-`ExportJob` with a validated state machine. No encoder is included yet.
+`Container`, `VideoCodec`, `AudioCodec`, `ExportSettings`, `ExportPreset`,
+`ExportJob` with a validated state machine, and `export_project`. The runner
+composites frames, mixes audio, writes raw inputs to FFmpeg, reports progress,
+and supports cancellation. The default supported preset is H.264/AAC MP4; other
+settings are modelled and validated but require dedicated regression fixtures.
 
 ### `beacon-command`
 
@@ -91,13 +112,14 @@ and executes tool calls. It has no UI, network listener, or shell access.
 ### `beacon-ui`
 
 Native desktop shell built on `eframe`/`egui`. Panels: toolbar, media bin,
-preview, inspector, timeline, status bar. The preview requests decoded frames
-from the media worker and keeps a bounded texture cache. The timeline is painted
-directly and dispatches `TimelineAction`s back to the app. The media bin manages
-track state and unused-asset removal. The inspector edits clip names, project
-settings, and effect keyframes at the playhead. Playback can loop within the
-work range, and the timeline supports zoom-to-fit and previous/next clip
-navigation.
+preview, inspector, timeline, status bar. The preview submits `RenderPlan`s to
+the playback render worker and displays the latest composite. The timeline is
+painted directly and dispatches `TimelineAction`s back to the app. The media bin
+manages track state and unused-asset removal. The inspector edits clip names,
+project settings, and effect keyframes at the playhead. Playback can loop within
+the work range, starts audio when the timeline has audio clips, and stops when
+the user seeks or edits. The toolbar starts a background export and shows
+progress or a cancel action.
 
 ### `beacon-app`
 

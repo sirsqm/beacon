@@ -1,6 +1,6 @@
 [package]
 name = "beacon-media"
-description = "Media asset model and probing interfaces for Beacon."
+description = "Media asset model, FFmpeg sidecar, and decoder interfaces for Beacon."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

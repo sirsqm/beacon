@@ -115,6 +115,51 @@ impl FfmpegSidecar {
         Ok(output.stdout)
     }
 
+    fn decode_rgba_fit(
+        &self,
+        path: &Path,
+        seconds: f64,
+        resolution: Resolution,
+    ) -> Result<Vec<u8>, MediaError> {
+        let args = vec![
+            OsString::from("-v"),
+            OsString::from("error"),
+            OsString::from("-i"),
+            path.as_os_str().to_owned(),
+            OsString::from("-ss"),
+            OsString::from(format!("{:.6}", seconds.max(0.0))),
+            OsString::from("-frames:v"),
+            OsString::from("1"),
+            OsString::from("-an"),
+            OsString::from("-sn"),
+            OsString::from("-vf"),
+            OsString::from(format!(
+                "scale={}:{}:force_original_aspect_ratio=decrease:flags=lanczos,pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=black",
+                resolution.width(),
+                resolution.height(),
+                resolution.width(),
+                resolution.height()
+            )),
+            OsString::from("-f"),
+            OsString::from("rawvideo"),
+            OsString::from("-pix_fmt"),
+            OsString::from("rgba"),
+            OsString::from("-"),
+        ];
+        let output = self.run_ffmpeg(&args)?;
+        let expected = resolution
+            .pixel_count()
+            .checked_mul(4)
+            .ok_or_else(|| MediaError::InvalidMedia("RGBA buffer size overflow".to_owned()))?;
+        if output.stdout.len() as u64 != expected {
+            return Err(MediaError::InvalidMedia(format!(
+                "decoded {} RGBA bytes, expected {expected}",
+                output.stdout.len()
+            )));
+        }
+        Ok(output.stdout)
+    }
+
     fn run_ffmpeg(&self, args: &[OsString]) -> Result<Output, MediaError> {
         let output = Command::new(&self.ffmpeg)
             .args(args)
@@ -298,6 +343,46 @@ impl MediaBackend for FfmpegSidecar {
         let samples = decode_f32le(&output.stdout)?;
         let peaks = peaks_from_samples(&samples, buckets)?;
         WaveformPeaks::new(peaks, info.duration_seconds)
+    }
+
+    fn decode_frame(
+        &self,
+        path: &Path,
+        at_seconds: f64,
+        resolution: Resolution,
+    ) -> Result<DecodedFrame, MediaError> {
+        let rgba = self.decode_rgba_fit(path, at_seconds, resolution)?;
+        DecodedFrame::new(Frame::ZERO, resolution, rgba)
+    }
+
+    fn decode_audio(
+        &self,
+        path: &Path,
+        start_seconds: f64,
+        duration_seconds: f64,
+        format: AudioProperties,
+    ) -> Result<AudioBlock, MediaError> {
+        let args = vec![
+            OsString::from("-v"),
+            OsString::from("error"),
+            OsString::from("-i"),
+            path.as_os_str().to_owned(),
+            OsString::from("-ss"),
+            OsString::from(format!("{:.6}", start_seconds.max(0.0))),
+            OsString::from("-t"),
+            OsString::from(format!("{:.6}", duration_seconds.max(0.0))),
+            OsString::from("-vn"),
+            OsString::from("-ac"),
+            OsString::from(format.channels().to_string()),
+            OsString::from("-ar"),
+            OsString::from(format.sample_rate().get().to_string()),
+            OsString::from("-f"),
+            OsString::from("f32le"),
+            OsString::from("-"),
+        ];
+        let output = self.run_ffmpeg(&args)?;
+        let samples = decode_f32le(&output.stdout)?;
+        AudioBlock::new(format, samples)
     }
 
     fn open_video(&self, path: &Path) -> Result<Box<dyn VideoDecoder>, MediaError> {

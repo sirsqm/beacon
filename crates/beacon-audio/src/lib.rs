@@ -6,7 +6,15 @@
 
 #![forbid(unsafe_code)]
 
-use beacon_core::SampleRate;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use beacon_core::{AssetId, Frame, FrameRate, SampleRate, TimeRange};
+use beacon_effects::ParameterValue;
+use beacon_media::{AudioProperties, MediaBackend, MediaError};
+use beacon_project::Project;
+use beacon_timeline::TrackKind;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -185,11 +193,31 @@ impl AudioBuffer {
     /// Buffers must share a format. The shorter buffer determines how many
     /// frames are mixed; the remaining destination samples are unchanged.
     pub fn mix_from(&mut self, source: &Self, gain: Gain) -> Result<(), AudioError> {
+        self.mix_from_at(0, source, gain)
+    }
+
+    /// Mixes another buffer into this one at a destination frame offset.
+    ///
+    /// Samples outside the destination buffer are ignored. Buffers must share
+    /// a format.
+    pub fn mix_from_at(
+        &mut self,
+        frame_offset: usize,
+        source: &Self,
+        gain: Gain,
+    ) -> Result<(), AudioError> {
         if self.format != source.format {
             return Err(AudioError::FormatMismatch);
         }
-        let samples = self.samples.len().min(source.samples.len());
-        for (destination, sample) in self.samples[..samples]
+        let channels = usize::from(self.format.channels());
+        let destination_frames = self.frame_count();
+        if frame_offset >= destination_frames || source.is_empty() {
+            return Ok(());
+        }
+        let frames = source.frame_count().min(destination_frames - frame_offset);
+        let destination_start = frame_offset * channels;
+        let samples = frames * channels;
+        for (destination, sample) in self.samples[destination_start..destination_start + samples]
             .iter_mut()
             .zip(&source.samples[..samples])
         {
@@ -204,6 +232,170 @@ impl AudioBuffer {
             *sample *= gain.linear();
         }
     }
+}
+
+/// A source of decoded audio used by the timeline mixer.
+pub trait AudioSource {
+    /// Backend-specific error type.
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Decodes a source-relative range at the requested output format.
+    fn decode(
+        &mut self,
+        asset_id: AssetId,
+        start_seconds: f64,
+        duration_seconds: f64,
+        format: AudioFormat,
+    ) -> Result<AudioBuffer, Self::Error>;
+}
+
+/// A [`AudioSource`] backed by a [`MediaBackend`] and the project media paths.
+pub struct MediaAudioSource {
+    backend: Arc<dyn MediaBackend>,
+    paths: HashMap<AssetId, PathBuf>,
+}
+
+impl MediaAudioSource {
+    /// Creates an audio source for the supplied asset paths.
+    #[must_use]
+    pub fn new(backend: Arc<dyn MediaBackend>, paths: HashMap<AssetId, PathBuf>) -> Self {
+        Self { backend, paths }
+    }
+
+    /// Replaces the asset path map after a project change.
+    pub fn set_paths(&mut self, paths: HashMap<AssetId, PathBuf>) {
+        self.paths = paths;
+    }
+}
+
+impl AudioSource for MediaAudioSource {
+    type Error = MediaError;
+
+    fn decode(
+        &mut self,
+        asset_id: AssetId,
+        start_seconds: f64,
+        duration_seconds: f64,
+        format: AudioFormat,
+    ) -> Result<AudioBuffer, Self::Error> {
+        let path = self
+            .paths
+            .get(&asset_id)
+            .ok_or(MediaError::AssetNotFound(asset_id))?;
+        let properties = AudioProperties::new(format.sample_rate(), format.channels())?;
+        let block = self
+            .backend
+            .decode_audio(path, start_seconds, duration_seconds, properties)?;
+        AudioBuffer::from_samples(format, block.samples().to_vec())
+            .map_err(|error| MediaError::InvalidMedia(error.to_string()))
+    }
+}
+
+/// Errors produced while mixing a timeline.
+#[derive(Debug, Error)]
+pub enum MixError<E>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    /// A source range could not be decoded.
+    #[error("failed to decode an audio layer: {0}")]
+    Source(E),
+    /// A decoded buffer did not match the mix format.
+    #[error("audio buffer format does not match the mix format")]
+    FormatMismatch,
+    /// An invalid gain was produced by an effect.
+    #[error("invalid audio gain: {0}")]
+    Gain(#[from] AudioError),
+}
+
+/// Returns the audio sample position of a timeline frame.
+///
+/// The position is rounded to the nearest sample, so a sequence of frame
+/// boundaries stays monotonic even at fractional frame rates such as 29.97 fps.
+#[must_use]
+pub fn sample_position(frame: Frame, frame_rate: FrameRate, sample_rate: SampleRate) -> u64 {
+    (frame.get() as f64 * f64::from(sample_rate.get()) / frame_rate.fps()).round() as u64
+}
+
+/// Mixes the audio tracks of a project into a single interleaved buffer.
+///
+/// The range is expressed in timeline frames at the project frame rate. Track
+/// mute/solo state, clip enablement, and `audio-gain` effects are applied. The
+/// output contains the corresponding number of audio sample frames.
+pub fn mix_timeline<S>(
+    project: &Project,
+    format: AudioFormat,
+    start_frame: Frame,
+    frame_count: u64,
+    source: &mut S,
+) -> Result<AudioBuffer, MixError<S::Error>>
+where
+    S: AudioSource,
+{
+    let frame_rate = project.settings().frame_rate();
+    let sample_rate = format.sample_rate();
+    let base_sample = sample_position(start_frame, frame_rate, sample_rate);
+    let total_samples = sample_position(
+        start_frame.saturating_add(Frame::new(frame_count)),
+        frame_rate,
+        sample_rate,
+    )
+    .saturating_sub(base_sample) as usize;
+    let mut output = AudioBuffer::silent(format, total_samples);
+    if frame_count == 0 {
+        return Ok(output);
+    }
+    let timeline_range = TimeRange::new(start_frame, Frame::new(frame_count));
+    let any_solo = project.timeline().tracks().iter().any(|track| track.solo());
+
+    for track in project.timeline().tracks() {
+        if track.kind() != TrackKind::Audio || track.muted() || (any_solo && !track.solo()) {
+            continue;
+        }
+        for clip in track.clips() {
+            if !clip.enabled() {
+                continue;
+            }
+            let Some(overlap) = clip.range().intersection(timeline_range) else {
+                continue;
+            };
+            let offset = sample_position(overlap.start(), frame_rate, sample_rate)
+                .saturating_sub(base_sample) as usize;
+            let source_frame = clip
+                .source_start()
+                .saturating_add(overlap.start().saturating_sub(clip.range().start()));
+            let start_seconds = source_frame.as_seconds(frame_rate);
+            let duration_samples = sample_position(overlap.end(), frame_rate, sample_rate)
+                .saturating_sub(sample_position(overlap.start(), frame_rate, sample_rate));
+            let duration_seconds = duration_samples as f64 / f64::from(sample_rate.get());
+            let decoded = source
+                .decode(clip.asset_id(), start_seconds, duration_seconds, format)
+                .map_err(MixError::Source)?;
+            if decoded.format() != format {
+                return Err(MixError::FormatMismatch);
+            }
+            let gain = clip_gain(clip, source_frame)?;
+            output
+                .mix_from_at(offset, &decoded, gain)
+                .map_err(MixError::Gain)?;
+        }
+    }
+    Ok(output)
+}
+
+fn clip_gain(clip: &beacon_timeline::Clip, source_frame: Frame) -> Result<Gain, AudioError> {
+    let mut gain = 1.0_f32;
+    for effect in clip.effects() {
+        if !effect.enabled() || effect.effect_type().as_str() != "audio-gain" {
+            continue;
+        }
+        let Some(ParameterValue::Float(decibels)) = effect.value_at("decibels", source_frame)
+        else {
+            continue;
+        };
+        gain *= 10.0_f32.powf(decibels as f32 / 20.0);
+    }
+    Gain::new(gain)
 }
 
 #[cfg(test)]
@@ -254,6 +446,134 @@ mod tests {
             destination.mix_from(&source, Gain::UNITY),
             Err(AudioError::FormatMismatch)
         );
+    }
+
+    struct ConstantSource {
+        value: f32,
+        calls: usize,
+    }
+
+    impl AudioSource for ConstantSource {
+        type Error = MediaError;
+
+        fn decode(
+            &mut self,
+            _asset_id: AssetId,
+            _start_seconds: f64,
+            duration_seconds: f64,
+            format: AudioFormat,
+        ) -> Result<AudioBuffer, Self::Error> {
+            self.calls += 1;
+            let frames = (duration_seconds * f64::from(format.sample_rate().get()))
+                .round()
+                .max(1.0) as usize;
+            AudioBuffer::from_samples(
+                format,
+                vec![self.value; frames * usize::from(format.channels())],
+            )
+            .map_err(|error| MediaError::InvalidMedia(error.to_string()))
+        }
+    }
+
+    fn audio_project() -> (Project, beacon_core::TrackId, beacon_core::ClipId, AssetId) {
+        use beacon_media::{MediaAsset, MediaKind};
+        use beacon_timeline::Clip;
+
+        let mut project =
+            Project::new("Audio", beacon_project::ProjectSettings::default()).expect("project");
+        let asset = MediaAsset::new(
+            AssetId::new(),
+            "audio.wav",
+            "media/audio.wav",
+            MediaKind::Audio,
+        )
+        .expect("asset")
+        .with_duration(Frame::new(300));
+        let asset_id = asset.id();
+        project.add_asset(asset).expect("asset");
+        let track = project
+            .timeline_mut()
+            .add_track("Audio 1", TrackKind::Audio)
+            .expect("track");
+        let mut clip = Clip::new(
+            asset_id,
+            "clip",
+            TimeRange::new(Frame::new(10), Frame::new(100)),
+            Frame::new(20),
+        )
+        .expect("clip");
+        let mut gain = beacon_effects::EffectInstance::from_definition(
+            &beacon_effects::builtin_effects()
+                .into_iter()
+                .find(|effect| effect.id.as_str() == "audio-gain")
+                .expect("gain"),
+        );
+        gain.set_parameter("decibels", ParameterValue::Float(-6.0));
+        clip.add_effect(gain).expect("effect");
+        let clip_id = project.timeline_mut().add_clip(track, clip).expect("clip");
+        (project, track, clip_id, asset_id)
+    }
+
+    #[test]
+    fn sample_positions_track_fractional_frame_rates() {
+        let frame_rate = FrameRate::new(30_000, 1_001).expect("frame rate");
+        let sample_rate = SampleRate::hz_48k();
+        assert_eq!(sample_position(Frame::ZERO, frame_rate, sample_rate), 0);
+        assert_eq!(
+            sample_position(Frame::new(1), frame_rate, sample_rate),
+            1_602
+        );
+        assert_eq!(
+            sample_position(Frame::new(30), frame_rate, sample_rate),
+            48_048
+        );
+    }
+
+    #[test]
+    fn timeline_mix_places_clips_and_applies_gain() {
+        let (project, _track, clip_id, _) = audio_project();
+        let mut source = ConstantSource {
+            value: 0.5,
+            calls: 0,
+        };
+        let format = AudioFormat::new(SampleRate::hz_48k(), 2).expect("format");
+        let mixed = mix_timeline(&project, format, Frame::new(0), 30, &mut source).expect("mix");
+        assert_eq!(source.calls, 1);
+        assert_eq!(mixed.frame_count(), 48_000);
+        assert_eq!(&mixed.samples()[..32_000], &vec![0.0; 32_000]);
+        let expected = 0.5 * 10.0_f32.powf(-6.0 / 20.0);
+        assert!(
+            mixed.samples()[32_000..]
+                .iter()
+                .all(|sample| (*sample - expected).abs() < 1e-6)
+        );
+        assert_eq!(
+            project
+                .timeline()
+                .find_clip(clip_id)
+                .expect("clip")
+                .1
+                .effects()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn muted_and_non_solo_tracks_are_skipped() {
+        let (mut project, track, _, _) = audio_project();
+        let mut source = ConstantSource {
+            value: 1.0,
+            calls: 0,
+        };
+        let format = AudioFormat::new(SampleRate::hz_48k(), 1).expect("format");
+        project
+            .timeline_mut()
+            .set_track_muted(track, true)
+            .expect("mute");
+        let mixed = mix_timeline(&project, format, Frame::new(10), 5, &mut source).expect("mix");
+        assert_eq!(source.calls, 0);
+        assert!(mixed.samples().iter().all(|sample| *sample == 0.0));
     }
 
     #[test]
