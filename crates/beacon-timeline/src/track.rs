@@ -49,7 +49,11 @@ pub struct Track {
     name: String,
     kind: TrackKind,
     pub(crate) clips: Vec<Clip>,
+    #[serde(default)]
     muted: bool,
+    #[serde(default)]
+    solo: bool,
+    #[serde(default)]
     locked: bool,
 }
 
@@ -66,6 +70,7 @@ impl Track {
             kind,
             clips: Vec::new(),
             muted: false,
+            solo: false,
             locked: false,
         })
     }
@@ -106,6 +111,12 @@ impl Track {
         self.muted
     }
 
+    /// Returns whether the track is soloed.
+    #[must_use]
+    pub const fn solo(&self) -> bool {
+        self.solo
+    }
+
     /// Returns whether the track is locked against edits.
     #[must_use]
     pub const fn locked(&self) -> bool {
@@ -142,6 +153,11 @@ impl Track {
     /// Mutes or unmutes the track.
     pub fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
+    }
+
+    /// Solos or unsolos the track.
+    pub fn set_solo(&mut self, solo: bool) {
+        self.solo = solo;
     }
 
     /// Locks or unlocks the track.
@@ -229,6 +245,18 @@ mod tests {
         track.add_clip(clip(0, 10)).expect("add clip");
         let error = track.add_clip(clip(5, 10)).expect_err("overlap");
         assert!(matches!(error, TimelineError::Overlap { .. }));
+    }
+
+    #[test]
+    fn tracks_default_to_unmuted_unsoloed_and_unlocked() {
+        let mut track = Track::new("Video 1", TrackKind::Video).expect("track");
+        assert!(!track.muted());
+        assert!(!track.solo());
+        assert!(!track.locked());
+        track.set_solo(true);
+        assert!(track.solo());
+        track.set_solo(false);
+        assert!(!track.solo());
     }
 
     #[test]

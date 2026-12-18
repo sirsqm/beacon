@@ -394,6 +394,81 @@ mod tests {
     }
 
     #[test]
+    fn insert_clip_preserves_effects_and_source_range() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let result = editor
+            .execute(&Command::AddClip {
+                track_id: video_track,
+                asset_id,
+                name: "Source".to_owned(),
+                start: Frame::new(10),
+                duration: Frame::new(100),
+                source_start: Frame::new(50),
+            })
+            .expect("add clip");
+        let EntityRef::Clip(clip_id) = result.created[0] else {
+            panic!("expected clip");
+        };
+        let definition = EffectRegistry::with_builtins()
+            .get(&EffectTypeId::new("opacity").expect("id"))
+            .expect("opacity")
+            .clone();
+        let effect = EffectInstance::from_definition(&definition);
+        let effect_id = effect.id();
+        editor
+            .execute(&Command::AddEffect {
+                track_id: video_track,
+                clip_id,
+                effect,
+            })
+            .expect("add effect");
+        editor
+            .execute(&Command::SetEffectKeyframe {
+                track_id: video_track,
+                clip_id,
+                effect_id,
+                parameter: "amount".to_owned(),
+                frame: Frame::new(60),
+                value: ParameterValue::Float(0.25),
+                interpolation: KeyframeInterpolation::Ease,
+            })
+            .expect("keyframe");
+        let template = editor
+            .project()
+            .timeline()
+            .clip(video_track, clip_id)
+            .expect("clip")
+            .clone();
+
+        let result = editor
+            .execute(&Command::InsertClip {
+                track_id: video_track,
+                clip: template,
+                new_start: Frame::new(200),
+            })
+            .expect("insert clip");
+        let EntityRef::Clip(pasted_id) = result.created[0] else {
+            panic!("expected clip");
+        };
+        assert_ne!(pasted_id, clip_id);
+        let pasted = editor
+            .project()
+            .timeline()
+            .clip(video_track, pasted_id)
+            .expect("pasted clip");
+        assert_eq!(pasted.range().start(), Frame::new(200));
+        assert_eq!(pasted.source_start(), Frame::new(50));
+        assert_eq!(pasted.effects().len(), 1);
+        assert_eq!(
+            pasted.effects()[0]
+                .keyframe_at("amount", Frame::new(60))
+                .expect("keyframe")
+                .value(),
+            &ParameterValue::Float(0.25)
+        );
+    }
+
+    #[test]
     fn split_command_creates_second_clip() {
         let (mut editor, asset_id, video_track, _) = editor_with_asset();
         let result = editor

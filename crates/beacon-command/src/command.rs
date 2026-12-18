@@ -50,12 +50,26 @@ pub enum Command {
         /// New name.
         name: String,
     },
+    /// Moves a track to a new position in composite order.
+    MoveTrack {
+        /// Track to move.
+        track_id: TrackId,
+        /// Destination index, zero-based from the bottom.
+        new_index: usize,
+    },
     /// Mutes or unmutes a track.
     SetTrackMuted {
         /// Track to update.
         track_id: TrackId,
         /// New mute state.
         muted: bool,
+    },
+    /// Solos or unsolos a track.
+    SetTrackSolo {
+        /// Track to update.
+        track_id: TrackId,
+        /// New solo state.
+        solo: bool,
     },
     /// Locks or unlocks a track.
     SetTrackLocked {
@@ -132,6 +146,15 @@ pub enum Command {
         duration: Frame,
         /// First source frame.
         source_start: Frame,
+    },
+    /// Inserts a copy of a clip at a new start frame.
+    InsertClip {
+        /// Destination track.
+        track_id: TrackId,
+        /// Clip template to copy.
+        clip: Clip,
+        /// Timeline start for the copy.
+        new_start: Frame,
     },
     /// Removes a clip.
     RemoveClip {
@@ -385,7 +408,9 @@ pub const COMMAND_NAMES: &[&str] = &[
     "add_track",
     "remove_track",
     "rename_track",
+    "move_track",
     "set_track_muted",
+    "set_track_solo",
     "set_track_locked",
     "add_marker",
     "remove_marker",
@@ -397,6 +422,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "clear_in_out",
     "ripple_delete_range",
     "add_clip",
+    "insert_clip",
     "remove_clip",
     "ripple_delete_clip",
     "duplicate_clip",
@@ -430,7 +456,9 @@ impl Command {
             Self::AddTrack { .. } => "add_track",
             Self::RemoveTrack { .. } => "remove_track",
             Self::RenameTrack { .. } => "rename_track",
+            Self::MoveTrack { .. } => "move_track",
             Self::SetTrackMuted { .. } => "set_track_muted",
+            Self::SetTrackSolo { .. } => "set_track_solo",
             Self::SetTrackLocked { .. } => "set_track_locked",
             Self::AddMarker { .. } => "add_marker",
             Self::RemoveMarker { .. } => "remove_marker",
@@ -442,6 +470,7 @@ impl Command {
             Self::ClearInOut => "clear_in_out",
             Self::RippleDeleteRange { .. } => "ripple_delete_range",
             Self::AddClip { .. } => "add_clip",
+            Self::InsertClip { .. } => "insert_clip",
             Self::RemoveClip { .. } => "remove_clip",
             Self::RippleDeleteClip { .. } => "ripple_delete_clip",
             Self::DuplicateClip { .. } => "duplicate_clip",
@@ -475,7 +504,9 @@ impl Command {
             Self::AddTrack { .. } => "Add a video, audio, or subtitle track.",
             Self::RemoveTrack { .. } => "Remove a track and all of its clips.",
             Self::RenameTrack { .. } => "Rename a track.",
+            Self::MoveTrack { .. } => "Move a track in composite order.",
             Self::SetTrackMuted { .. } => "Mute or unmute a track.",
+            Self::SetTrackSolo { .. } => "Solo or unsolo a track.",
             Self::SetTrackLocked { .. } => "Lock or unlock a track against edits.",
             Self::AddMarker { .. } => "Add a named marker to the timeline.",
             Self::RemoveMarker { .. } => "Remove a timeline marker.",
@@ -489,6 +520,7 @@ impl Command {
                 "Delete a frame range across unlocked tracks and close the gap."
             },
             Self::AddClip { .. } => "Add a media clip to a track.",
+            Self::InsertClip { .. } => "Insert a copy of a clip template at a new start frame.",
             Self::RemoveClip { .. } => "Remove a clip from a track.",
             Self::RippleDeleteClip { .. } => {
                 "Remove a clip and shift later clips left to close its duration."
@@ -554,9 +586,23 @@ impl Command {
                     .rename_track(*track_id, name.clone())?;
                 Ok(CommandResult::new(format!("Renamed track to {name:?}")))
             },
+            Self::MoveTrack {
+                track_id,
+                new_index,
+            } => {
+                project.timeline_mut().move_track(*track_id, *new_index)?;
+                Ok(CommandResult::new(format!(
+                    "Moved track to index {new_index}"
+                )))
+            },
             Self::SetTrackMuted { track_id, muted } => {
                 project.timeline_mut().set_track_muted(*track_id, *muted)?;
                 let state = if *muted { "muted" } else { "unmuted" };
+                Ok(CommandResult::new(format!("Track {state}")))
+            },
+            Self::SetTrackSolo { track_id, solo } => {
+                project.timeline_mut().set_track_solo(*track_id, *solo)?;
+                let state = if *solo { "soloed" } else { "unsoloed" };
                 Ok(CommandResult::new(format!("Track {state}")))
             },
             Self::SetTrackLocked { track_id, locked } => {
@@ -661,6 +707,32 @@ impl Command {
                 let clip_id = project.timeline_mut().add_clip(*track_id, clip)?;
                 Ok(CommandResult::new(format!("Added clip {name:?}"))
                     .created(EntityRef::Clip(clip_id)))
+            },
+            Self::InsertClip {
+                track_id,
+                clip,
+                new_start,
+            } => {
+                let asset = project
+                    .media()
+                    .get(clip.asset_id())
+                    .ok_or(CommandError::AssetNotFound(clip.asset_id()))?;
+                ensure_track_accepts_asset(project, *track_id, asset)?;
+                let requested_end = clip.source_start().saturating_add(clip.range().duration());
+                if let Some(available) = asset.duration()
+                    && requested_end > available
+                {
+                    return Err(CommandError::SourceRangeExceeded {
+                        requested: requested_end,
+                        available,
+                    });
+                }
+                let duplicate = clip.duplicate_at(*new_start, clip.name())?;
+                let clip_id = project.timeline_mut().add_clip(*track_id, duplicate)?;
+                Ok(
+                    CommandResult::new(format!("Inserted clip {:?}", clip.name()))
+                        .created(EntityRef::Clip(clip_id)),
+                )
             },
             Self::RemoveClip { track_id, clip_id } => {
                 let clip = project.timeline_mut().remove_clip(*track_id, *clip_id)?;
@@ -1195,6 +1267,26 @@ mod tests {
     }
 
     #[test]
+    fn insert_clip_round_trips_through_json() {
+        let clip = Clip::new(
+            AssetId::new(),
+            "template",
+            TimeRange::new(Frame::ZERO, Frame::new(30)),
+            Frame::new(5),
+        )
+        .expect("clip");
+        let command = Command::InsertClip {
+            track_id: TrackId::new(),
+            clip,
+            new_start: Frame::new(60),
+        };
+        let json = serde_json::to_string(&command).expect("serialize");
+        assert!(json.contains("\"command\":\"insert_clip\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(command, decoded);
+    }
+
+    #[test]
     fn range_commands_round_trip_through_json() {
         let command = Command::RippleDeleteRange {
             start: Frame::new(10),
@@ -1260,6 +1352,27 @@ mod tests {
         assert!(json.contains("\"command\":\"remove_effect_keyframe\""));
         let decoded: Command = serde_json::from_str(&json).expect("deserialize remove");
         assert_eq!(remove, decoded);
+    }
+
+    #[test]
+    fn track_state_commands_round_trip_through_json() {
+        let solo = Command::SetTrackSolo {
+            track_id: TrackId::new(),
+            solo: true,
+        };
+        let json = serde_json::to_string(&solo).expect("serialize solo");
+        assert!(json.contains("\"command\":\"set_track_solo\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize solo");
+        assert_eq!(solo, decoded);
+
+        let move_track = Command::MoveTrack {
+            track_id: TrackId::new(),
+            new_index: 1,
+        };
+        let json = serde_json::to_string(&move_track).expect("serialize move");
+        assert!(json.contains("\"command\":\"move_track\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize move");
+        assert_eq!(move_track, decoded);
     }
 
     #[test]

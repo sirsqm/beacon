@@ -48,6 +48,7 @@ The catalog comes from `beacon_ai::tool_catalog()`:
 | `beacon_get_project` | Read-only snapshot of settings, tracks, clips, effects, and media |
 | `beacon_list_commands` | Discover every supported structured editing command |
 | `beacon_execute_command` | Apply one validated, undoable command |
+| `beacon_validate_command` | Validate a command without mutating the project or history |
 | `beacon_undo` | Undo the most recent command |
 | `beacon_redo` | Redo the most recently undone command |
 | `beacon_open_project` | Load a project file and replace the current editor session |
@@ -89,9 +90,10 @@ Requests without an `id` are treated as notifications and produce no response.
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 {"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"beacon://project"}}
-{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"beacon_execute_command","arguments":{"command":{"command":"add_clip","track_id":"…","asset_id":"…","name":"Opening shot","start":0,"duration":150,"source_start":0}}}}
-{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"beacon_undo","arguments":{}}}
-{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"beacon_save_project","arguments":{"path":"C:\\Projects\\demo.json"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"beacon_validate_command","arguments":{"command":{"command":"add_clip","track_id":"…","asset_id":"…","name":"Opening shot","start":0,"duration":150,"source_start":0}}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"beacon_execute_command","arguments":{"command":{"command":"add_clip","track_id":"…","asset_id":"…","name":"Opening shot","start":0,"duration":150,"source_start":0}}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"beacon_undo","arguments":{}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"beacon_save_project","arguments":{"path":"C:\\Projects\\demo.json"}}}
 ```
 
 A client normally performs `initialize`, sends

@@ -32,28 +32,45 @@ output, GPU compositing, and export encoding are not implemented yet.
 - A Cargo workspace with explicit crate boundaries and a dependency-safe graph.
 - Frame-accurate time, typed identifiers, and validated timeline edits,
   including split, trim, roll, ripple trim, move, duplicate, ripple delete,
-  source slip, markers, in/out points, ripple range deletion, and clip-edge
-  snapping.
+  source slip, single-clip copy/cut/paste, markers, in/out points, ripple range
+  deletion, and clip-edge snapping.
+- Track controls for mute, solo, lock, and composite-order reordering.
 - Project documents with versioned JSON serialization, round-trip tests, and
   media paths that stay portable when media lives under the project directory.
 - A structured command layer with validation, structured results, and undo/redo.
 - Source-relative effect keyframes with linear, hold, and ease interpolation, plus
   schema validation and timeline markers.
 - An MCP-ready tool catalog, JSON command bridge, and standalone `beacon-mcp`
-  stdio server with project open/save, undo/redo, and read-only resources.
+  stdio server with project open/save, undo/redo, command validation, and
+  read-only resources.
 - Real media import through an FFmpeg sidecar: probing, metadata, thumbnails,
   waveform peaks, decoded preview frames, and background worker execution.
 - Native open/save/import file dialogs.
 - A native desktop shell built with `eframe`/`egui` and `wgpu`:
-  media bin with thumbnails and waveforms, preview of decoded frames at the
-  playhead, inspector, effect controls with keyframe editing, and an interactive timeline with
-  scrubbing, selection, dragging, splitting, trimming, roll edits, ripple
-  trimming, duplication, ripple deletion, source slipping, markers, in/out
-  range selection, ripple range deletion, work-range playback with optional
-  looping, snapping, and track controls.
-- Keyboard shortcuts for playback, navigation, editing, markers, and range
-  selection.
+  media bin with thumbnails, waveforms, and unused-asset removal; preview of
+  decoded frames at the playhead; clip renaming and project settings editing;
+  effect controls with keyframe editing; marker rename and colour editing; and
+  an interactive timeline with scrubbing, selection, previous/next clip
+  navigation, zoom-to-fit, dragging, splitting, trimming, roll edits, ripple
+  trimming, duplication, ripple deletion, source slipping, copy/cut/paste,
+  markers, in/out range selection, ripple range deletion, work-range playback
+  with optional looping, snapping, and track controls.
+- Keyboard shortcuts for playback, navigation, editing, clipboard, markers, and
+  range selection.
 - Formatting, linting, documentation, test, and cross-platform CI configuration.
+
+## Is Beacon usable today?
+
+Yes, for focused timeline assembly and inspection. You can launch the desktop
+app, import real media, place clips, trim and split them, reorder and solo
+tracks, animate effect parameters, edit markers, set a work range, copy and
+paste clips, save and reload a project, and inspect decoded preview frames at
+the paused playhead.
+
+It is not yet a complete replacement for a professional NLE. Real-time video
+playback with composited layers and synchronized audio, GPU effects, and export
+encoding are still roadmap work. Treat the current application as a working
+editing foundation rather than a finished production tool.
 
 ## Not implemented yet
 
@@ -160,12 +177,15 @@ delta. Both edits validate source availability and remain fully undoable.
 | `Shift+←` / `Shift+→` | Step one second |
 | `Home` | Jump to the start |
 | `,` / `.` | Previous / next marker |
+| `[` / `]` | Select previous / next clip |
 | `M` | Add a marker at the playhead |
 | `I` / `O` | Set the work-range in / out point |
 | `Shift+Delete` / `Shift+Backspace` | Ripple-delete the work range |
 | `R` | Roll the selected clip's edit point with the next adjacent clip |
 | `Shift+R` | Ripple-trim the selected clip's out point to the playhead |
 | `S` | Split the selected clip at the playhead |
+| `Ctrl+C` / `Ctrl+X` | Copy / cut the selected clip |
+| `Ctrl+V` | Paste at the playhead |
 | `Ctrl+D` | Duplicate the selected clip |
 | `Delete` / `Backspace` | Remove the selected clip |
 | `Ctrl+Z` | Undo |
@@ -209,6 +229,7 @@ tool catalog and `beacon-mcp` serves it over the Model Context Protocol:
 - `beacon_get_project` — read-only project snapshot.
 - `beacon_list_commands` — discover supported editing commands.
 - `beacon_execute_command` — apply one validated, undoable command.
+- `beacon_validate_command` — validate a command without changing the project.
 - `beacon_undo` / `beacon_redo` — navigate the editing history.
 - `beacon_open_project` — load a project file.
 - `beacon_save_project` — save the current project.

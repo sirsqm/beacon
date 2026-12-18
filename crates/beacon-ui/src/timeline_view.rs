@@ -57,6 +57,17 @@ pub(crate) enum TimelineAction {
     },
 }
 
+/// Returns a zoom level that fits the project duration into the viewport.
+pub(crate) fn fit_pixels_per_second(
+    available_width: f32,
+    duration: Frame,
+    frame_rate: FrameRate,
+) -> f32 {
+    let seconds = duration.as_seconds(frame_rate).max(1.0) as f32;
+    let usable = (available_width - LABEL_WIDTH - 48.0).max(80.0);
+    (usable / seconds).clamp(20.0, 240.0)
+}
+
 #[derive(Clone, Copy)]
 struct TimelineGeometry {
     rect: Rect,
@@ -515,6 +526,9 @@ fn paint_track(painter: &egui::Painter, geometry: TimelineGeometry, index: usize
     if track.muted() {
         state.push_str(" · muted");
     }
+    if track.solo() {
+        state.push_str(" · solo");
+    }
     if track.locked() {
         state.push_str(" · locked");
     }
@@ -645,6 +659,16 @@ mod tests {
         let (start, guide) = snap_start(Frame::new(91), Frame::new(10), &[Frame::new(100)], 3);
         assert_eq!(start, Frame::new(90));
         assert_eq!(guide, Some(Frame::new(100)));
+    }
+
+    #[test]
+    fn zoom_to_fit_uses_the_available_width() {
+        let fit = fit_pixels_per_second(1_000.0, Frame::new(900), FrameRate::fps_30());
+        assert!((fit - 26.133).abs() < 0.01);
+        assert_eq!(
+            fit_pixels_per_second(200.0, Frame::new(900), FrameRate::fps_30()),
+            20.0
+        );
     }
 
     #[test]

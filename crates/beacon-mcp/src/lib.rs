@@ -290,7 +290,7 @@ fn initialize_result(params: &Value) -> Value {
             "name": "beacon",
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "Use beacon_get_project or the beacon://project resource to inspect state, beacon_list_commands before editing, beacon_undo/beacon_redo to navigate history, and beacon_save_project to persist changes."
+        "instructions": "Use beacon_get_project or the beacon://project resource to inspect state, beacon_list_commands before editing, beacon_validate_command to preview an edit without changing the project, beacon_execute_command to apply it, beacon_undo/beacon_redo to navigate history, and beacon_save_project to persist changes."
     })
 }
 
@@ -402,7 +402,7 @@ mod tests {
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
         );
         let tools = response["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), tool_catalog().len());
         assert!(tools[0].get("inputSchema").is_some());
         assert!(tools[0].get("input_schema").is_none());
         assert!(
@@ -411,6 +411,11 @@ mod tests {
                 .any(|tool| tool["name"] == "beacon_save_project")
         );
         assert!(tools.iter().any(|tool| tool["name"] == "beacon_undo"));
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool["name"] == "beacon_validate_command")
+        );
     }
 
     #[test]

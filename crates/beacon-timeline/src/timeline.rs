@@ -77,6 +77,25 @@ impl Timeline {
         Ok(self.tracks.remove(index))
     }
 
+    /// Moves a track to a new position in composite order.
+    pub fn move_track(&mut self, id: TrackId, new_index: usize) -> Result<(), TimelineError> {
+        let index = self.track_index(id)?;
+        if self.tracks[index].locked() {
+            return Err(TimelineError::TrackLocked(id));
+        }
+        if new_index >= self.tracks.len() {
+            return Err(TimelineError::TrackIndexOutOfBounds {
+                index: new_index,
+                tracks: self.tracks.len(),
+            });
+        }
+        if index != new_index {
+            let track = self.tracks.remove(index);
+            self.tracks.insert(new_index, track);
+        }
+        Ok(())
+    }
+
     /// Renames a track.
     pub fn rename_track(
         &mut self,
@@ -90,6 +109,12 @@ impl Timeline {
     /// Mutes or unmutes a track.
     pub fn set_track_muted(&mut self, id: TrackId, muted: bool) -> Result<(), TimelineError> {
         self.track_mut(id)?.set_muted(muted);
+        Ok(())
+    }
+
+    /// Solos or unsolos a track.
+    pub fn set_track_solo(&mut self, id: TrackId, solo: bool) -> Result<(), TimelineError> {
+        self.track_mut(id)?.set_solo(solo);
         Ok(())
     }
 
@@ -1514,6 +1539,31 @@ mod tests {
     }
 
     #[test]
+    fn tracks_can_be_reordered() {
+        let mut timeline = Timeline::new();
+        let first = timeline
+            .add_track("First", TrackKind::Video)
+            .expect("track");
+        let second = timeline
+            .add_track("Second", TrackKind::Video)
+            .expect("track");
+        let third = timeline
+            .add_track("Third", TrackKind::Video)
+            .expect("track");
+        timeline.move_track(first, 2).expect("move first");
+        assert_eq!(
+            timeline.tracks().iter().map(Track::id).collect::<Vec<_>>(),
+            vec![second, third, first]
+        );
+        timeline.move_track(first, 0).expect("move first back");
+        assert_eq!(timeline.tracks()[0].id(), first);
+        assert!(matches!(
+            timeline.move_track(first, 3),
+            Err(TimelineError::TrackIndexOutOfBounds { .. })
+        ));
+    }
+
+    #[test]
     fn locked_tracks_reject_edits() {
         let (mut timeline, track, clip_id) = timeline_with_clip();
         timeline.set_track_locked(track, true).expect("lock");
@@ -1525,6 +1575,23 @@ mod tests {
             timeline.remove_clip(track, clip_id),
             Err(TimelineError::TrackLocked(id)) if id == track
         ));
+    }
+
+    #[test]
+    fn tracks_without_state_flags_load_with_defaults() {
+        let json = r#"{
+            "tracks": [{
+                "id": "2f3c9a5e-7f11-4a0b-9b1c-0d4a3f1e8c21",
+                "name": "Legacy",
+                "kind": "video",
+                "clips": []
+            }]
+        }"#;
+        let timeline: Timeline = serde_json::from_str(json).expect("legacy timeline");
+        let track = &timeline.tracks()[0];
+        assert!(!track.muted());
+        assert!(!track.solo());
+        assert!(!track.locked());
     }
 
     #[test]

@@ -21,6 +21,14 @@ pub enum TimelineError {
     /// The track is locked against edits.
     #[error("track {0} is locked")]
     TrackLocked(TrackId),
+    /// A track index is outside the current track list.
+    #[error("track index {index} is out of bounds for {tracks} tracks")]
+    TrackIndexOutOfBounds {
+        /// Requested index.
+        index: usize,
+        /// Current number of tracks.
+        tracks: usize,
+    },
     /// A track name must not be empty.
     #[error("track name must not be empty")]
     EmptyTrackName,

@@ -48,8 +48,10 @@ Exit criteria: smooth preview of a multi-clip timeline with synchronized audio.
 - [ ] Slide edits.
 - [x] Effect keyframe animation with linear, hold, and ease interpolation.
 - [ ] Transitions.
-- Multi-selection and clipboard operations.
-- [x] Timeline markers and clip-edge snapping.
+- [x] Single-clip copy, cut, and paste with effects preserved.
+- [ ] Multi-selection.
+- [x] Track mute, solo, lock, and composite-order reordering.
+- [x] Timeline markers, marker editing, and clip-edge snapping.
 - [x] In/out points and ripple range deletion.
 - Compound clips or nested sequences.
 - Undo history UI and command grouping.
@@ -77,6 +79,7 @@ Exit criteria: smooth preview of a multi-clip timeline with synchronized audio.
 - [x] Expose the command tools and project open/save tools.
 - [x] Expose read-only resources for project inspection.
 - [x] Expose undo and redo tools.
+- [x] Expose command validation without mutating the project.
 - [ ] Add operation grouping and human approval flows.
 - [ ] Add subtitle generation, rough-cut assistance, and media organisation as
   optional services, not core dependencies.

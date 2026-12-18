@@ -4,8 +4,10 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use beacon_command::{Command, Editor};
-use beacon_core::{AssetId, ClipId, Frame, MarkerId, TimeRange, TrackId};
+use beacon_command::{Command, CommandResult, Editor, EntityRef};
+use beacon_core::{
+    AssetId, ClipId, Frame, FrameRate, MarkerId, Resolution, SampleRate, TimeRange, TrackId,
+};
 use beacon_effects::{
     EffectInstance, EffectRegistry, KeyframeInterpolation, ParameterKind, ParameterValue,
 };
@@ -15,7 +17,7 @@ use beacon_media::{
 };
 use beacon_project::{Project, ProjectSettings};
 use beacon_render::{PreviewQuality, plan_frame};
-use beacon_timeline::{MarkerColor, TrackKind};
+use beacon_timeline::{Clip, MarkerColor, TrackKind};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke,
     StrokeKind, vec2,
@@ -68,6 +70,9 @@ pub(crate) struct BeaconApp {
     looping: bool,
     play_accumulator: f64,
     selected: Option<Selection>,
+    clip_name_edit: Option<(ClipId, String)>,
+    marker_name_edit: Option<(MarkerId, String)>,
+    clipboard: Option<Clip>,
     drag: Option<ClipDrag>,
     snap_enabled: bool,
     status: String,
@@ -116,6 +121,9 @@ impl BeaconApp {
             looping: false,
             play_accumulator: 0.0,
             selected: None,
+            clip_name_edit: None,
+            marker_name_edit: None,
+            clipboard: None,
             drag: None,
             snap_enabled: true,
             status: "Ready. Select a clip or press Play.".to_owned(),
@@ -126,18 +134,21 @@ impl BeaconApp {
         }
     }
 
-    fn apply(&mut self, command: Command) {
-        match self.editor.execute(&command) {
+    fn apply(&mut self, command: Command) -> Option<CommandResult> {
+        let result = match self.editor.execute(&command) {
             Ok(result) => {
-                self.status = result.summary;
+                self.status = result.summary.clone();
                 self.error = None;
+                Some(result)
             },
             Err(error) => {
                 self.error = Some(error.to_string());
+                None
             },
-        }
+        };
         self.drag = None;
         self.validate_selection();
+        result
     }
 
     fn validate_selection(&mut self) {
@@ -178,6 +189,135 @@ impl BeaconApp {
                 track_id: selection.track_id,
                 clip_id: selection.clip_id,
                 new_start,
+            });
+        }
+    }
+
+    fn copy_selected(&mut self) -> bool {
+        let Some(selection) = self.selected else {
+            self.error = Some("Select a clip to copy.".to_owned());
+            return false;
+        };
+        let Some((track, clip)) = self
+            .editor
+            .project()
+            .timeline()
+            .find_clip(selection.clip_id)
+        else {
+            self.error = Some("Selected clip no longer exists.".to_owned());
+            return false;
+        };
+        if track.id() != selection.track_id {
+            self.error = Some("Selected clip no longer belongs to this track.".to_owned());
+            return false;
+        }
+        self.clipboard = Some(clip.clone());
+        self.status = format!("Copied clip {:?}", clip.name());
+        self.error = None;
+        true
+    }
+
+    fn select_adjacent_clip(&mut self, forward: bool) {
+        let mut clips = self
+            .editor
+            .project()
+            .timeline()
+            .tracks()
+            .iter()
+            .flat_map(|track| {
+                track
+                    .clips()
+                    .iter()
+                    .map(move |clip| (track.id(), clip.id(), clip.range().start()))
+            })
+            .collect::<Vec<_>>();
+        if clips.is_empty() {
+            self.status = "No clips to select.".to_owned();
+            return;
+        }
+        clips.sort_by_key(|(_, _, start)| *start);
+        let target = self
+            .selected
+            .and_then(|selection| {
+                clips
+                    .iter()
+                    .position(|(track_id, clip_id, _)| {
+                        *track_id == selection.track_id && *clip_id == selection.clip_id
+                    })
+                    .map(|index| {
+                        if forward {
+                            (index + 1).min(clips.len() - 1)
+                        } else {
+                            index.saturating_sub(1)
+                        }
+                    })
+            })
+            .unwrap_or(if forward { 0 } else { clips.len() - 1 });
+        let (track_id, clip_id, start) = clips[target];
+        self.selected = Some(Selection { track_id, clip_id });
+        self.playhead = start;
+        self.status = if forward {
+            "Selected next clip.".to_owned()
+        } else {
+            "Selected previous clip.".to_owned()
+        };
+    }
+
+    fn cut_selected(&mut self) {
+        if !self.copy_selected() {
+            return;
+        }
+        if let Some(selection) = self.selected {
+            self.apply(Command::RemoveClip {
+                track_id: selection.track_id,
+                clip_id: selection.clip_id,
+            });
+        }
+    }
+
+    fn paste_clip(&mut self) {
+        let Some(template) = self.clipboard.clone() else {
+            self.error = Some("Clipboard is empty. Copy a clip first.".to_owned());
+            return;
+        };
+        let Some(asset) = self.editor.project().media().get(template.asset_id()) else {
+            self.error = Some("The copied clip's media asset is missing.".to_owned());
+            return;
+        };
+        let media_kind = asset.kind();
+        let accepts = |track_kind: TrackKind| match track_kind {
+            TrackKind::Video => media_kind.is_visual(),
+            TrackKind::Audio => media_kind == MediaKind::Audio,
+            TrackKind::Subtitle => false,
+        };
+        let selected_track = self
+            .selected
+            .and_then(|selection| self.editor.project().timeline().track(selection.track_id))
+            .filter(|track| accepts(track.kind()))
+            .map(|track| track.id());
+        let track_id = selected_track.or_else(|| {
+            self.editor
+                .project()
+                .timeline()
+                .tracks()
+                .iter()
+                .find(|track| accepts(track.kind()))
+                .map(|track| track.id())
+        });
+        let Some(track_id) = track_id else {
+            self.error = Some("No compatible track is available for this clip.".to_owned());
+            return;
+        };
+        let new_start = self.playhead;
+        if let Some(result) = self.apply(Command::InsertClip {
+            track_id,
+            clip: template,
+            new_start,
+        }) && let Some(EntityRef::Clip(clip_id)) = result.created.first()
+        {
+            self.selected = Some(Selection {
+                track_id,
+                clip_id: *clip_id,
             });
         }
     }
@@ -360,6 +500,31 @@ impl BeaconApp {
                 self.error = None;
             },
             Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
+    fn asset_in_use(&self, asset_id: AssetId) -> bool {
+        self.editor
+            .project()
+            .timeline()
+            .tracks()
+            .iter()
+            .flat_map(|track| track.clips())
+            .any(|clip| clip.asset_id() == asset_id)
+    }
+
+    fn forget_asset_cache(&mut self, asset_id: AssetId) {
+        self.thumbnails.remove(&asset_id);
+        self.waveforms.remove(&asset_id);
+        self.preview_frames
+            .retain(|request, _| request.asset_id != asset_id);
+        self.preview_order
+            .retain(|request| request.asset_id != asset_id);
+        if self
+            .pending_preview
+            .is_some_and(|request| request.asset_id == asset_id)
+        {
+            self.pending_preview = None;
         }
     }
 
@@ -760,6 +925,9 @@ impl BeaconApp {
             delete_range,
             undo,
             redo,
+            copy,
+            cut,
+            paste,
             split,
             duplicate,
             marker,
@@ -770,6 +938,8 @@ impl BeaconApp {
             loop_toggle,
             previous_marker,
             next_marker,
+            previous_clip,
+            next_clip,
             home,
             modifiers,
         ) = ctx.input(|input| {
@@ -788,6 +958,9 @@ impl BeaconApp {
                 command
                     && ((shift && input.key_pressed(egui::Key::Z))
                         || input.key_pressed(egui::Key::Y)),
+                command && !shift && input.key_pressed(egui::Key::C),
+                command && !shift && input.key_pressed(egui::Key::X),
+                command && !shift && input.key_pressed(egui::Key::V),
                 !command && input.key_pressed(egui::Key::S),
                 command && input.key_pressed(egui::Key::D),
                 !command && input.key_pressed(egui::Key::M),
@@ -798,6 +971,8 @@ impl BeaconApp {
                 !command && input.key_pressed(egui::Key::L),
                 !command && input.key_pressed(egui::Key::Comma),
                 !command && input.key_pressed(egui::Key::Period),
+                !command && input.key_pressed(egui::Key::OpenBracket),
+                !command && input.key_pressed(egui::Key::CloseBracket),
                 input.key_pressed(egui::Key::Home),
                 input.modifiers,
             )
@@ -812,6 +987,15 @@ impl BeaconApp {
             self.editor.redo();
             self.drag = None;
             self.validate_selection();
+        }
+        if copy {
+            self.copy_selected();
+        }
+        if cut {
+            self.cut_selected();
+        }
+        if paste {
+            self.paste_clip();
         }
         if space {
             self.toggle_playback();
@@ -878,6 +1062,12 @@ impl BeaconApp {
         }
         if next_marker {
             self.jump_to_next_marker();
+        }
+        if previous_clip {
+            self.select_adjacent_clip(false);
+        }
+        if next_clip {
+            self.select_adjacent_clip(true);
         }
     }
 
@@ -1092,6 +1282,21 @@ impl BeaconApp {
                             if ui.small_button("Add to timeline").clicked() {
                                 self.add_asset_to_timeline(&asset);
                             }
+                            let in_use = self.asset_in_use(asset.id());
+                            if ui
+                                .add_enabled(!in_use, egui::Button::new("Remove"))
+                                .on_hover_text(if in_use {
+                                    "Remove all clips using this asset first."
+                                } else {
+                                    "Remove this unused asset from the project."
+                                })
+                                .clicked()
+                            {
+                                let asset_id = asset.id();
+                                if self.apply(Command::RemoveMediaAsset { asset_id }).is_some() {
+                                    self.forget_asset_cache(asset_id);
+                                }
+                            }
                         });
                     });
                 }
@@ -1116,7 +1321,9 @@ impl BeaconApp {
                 }
             }
         });
-        for track in self.editor.project().timeline().tracks() {
+        let tracks = self.editor.project().timeline().tracks().to_vec();
+        let track_count = tracks.len();
+        for (index, track) in tracks.into_iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("{} · {}", track.name(), track.kind().label()))
@@ -1128,6 +1335,57 @@ impl BeaconApp {
                         .small()
                         .color(TEXT_DIM),
                 );
+                let track_id = track.id();
+                if ui
+                    .add_enabled(index > 0, egui::Button::new("↑"))
+                    .on_hover_text("Move track up")
+                    .clicked()
+                {
+                    self.apply(Command::MoveTrack {
+                        track_id,
+                        new_index: index - 1,
+                    });
+                }
+                if ui
+                    .add_enabled(index + 1 < track_count, egui::Button::new("↓"))
+                    .on_hover_text("Move track down")
+                    .clicked()
+                {
+                    self.apply(Command::MoveTrack {
+                        track_id,
+                        new_index: index + 1,
+                    });
+                }
+                if ui
+                    .selectable_label(track.muted(), "M")
+                    .on_hover_text("Mute track")
+                    .clicked()
+                {
+                    self.apply(Command::SetTrackMuted {
+                        track_id,
+                        muted: !track.muted(),
+                    });
+                }
+                if ui
+                    .selectable_label(track.solo(), "S")
+                    .on_hover_text("Solo track")
+                    .clicked()
+                {
+                    self.apply(Command::SetTrackSolo {
+                        track_id,
+                        solo: !track.solo(),
+                    });
+                }
+                if ui
+                    .selectable_label(track.locked(), "L")
+                    .on_hover_text("Lock track against edits")
+                    .clicked()
+                {
+                    self.apply(Command::SetTrackLocked {
+                        track_id,
+                        locked: !track.locked(),
+                    });
+                }
             });
         }
 
@@ -1139,9 +1397,61 @@ impl BeaconApp {
         }
         for marker in markers {
             ui.horizontal(|ui| {
-                ui.colored_label(theme::marker_color(marker.color()), "●");
-                if ui.small_button(marker.name()).clicked() {
-                    self.playhead = marker.frame();
+                let marker_id = marker.id();
+                if ui
+                    .button(
+                        RichText::new("●")
+                            .color(theme::marker_color(marker.color()))
+                            .size(16.0),
+                    )
+                    .on_hover_text(format!(
+                        "Color: {} (click to cycle)",
+                        marker.color().label()
+                    ))
+                    .clicked()
+                {
+                    self.apply(Command::SetMarkerColor {
+                        marker_id,
+                        color: marker.color().next(),
+                    });
+                }
+                let editing = self
+                    .marker_name_edit
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == marker_id);
+                if editing {
+                    let mut name = self
+                        .marker_name_edit
+                        .as_ref()
+                        .map_or_else(|| marker.name().to_owned(), |(_, name)| name.clone());
+                    let response =
+                        ui.add(egui::TextEdit::singleline(&mut name).desired_width(140.0));
+                    if response.changed() {
+                        self.marker_name_edit = Some((marker_id, name.clone()));
+                    }
+                    let commit = response.lost_focus()
+                        || (response.has_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+                    if commit {
+                        let trimmed = name.trim();
+                        if !trimmed.is_empty() && trimmed != marker.name() {
+                            self.apply(Command::RenameMarker {
+                                marker_id,
+                                name: trimmed.to_owned(),
+                            });
+                        }
+                        self.marker_name_edit = None;
+                    }
+                    if ui.small_button("Cancel").clicked() {
+                        self.marker_name_edit = None;
+                    }
+                } else {
+                    if ui.small_button(marker.name()).clicked() {
+                        self.playhead = marker.frame();
+                    }
+                    if ui.small_button("Rename").clicked() {
+                        self.marker_name_edit = Some((marker_id, marker.name().to_owned()));
+                    }
                 }
                 ui.label(
                     RichText::new(self.timecode(marker.frame()))
@@ -1151,6 +1461,13 @@ impl BeaconApp {
                 );
                 if ui.small_button("Remove").clicked() {
                     self.remove_marker(marker.id());
+                    if self
+                        .marker_name_edit
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == marker_id)
+                    {
+                        self.marker_name_edit = None;
+                    }
                 }
             });
         }
@@ -1160,7 +1477,38 @@ impl BeaconApp {
         ui.heading("Inspector");
         ui.separator();
         if let Some(data) = self.selected_clip_data() {
-            ui.label(RichText::new(&data.name).heading());
+            let editing_name = self
+                .clip_name_edit
+                .as_ref()
+                .is_some_and(|(clip_id, _)| *clip_id == data.clip_id);
+            let mut name = if editing_name {
+                self.clip_name_edit
+                    .as_ref()
+                    .map_or_else(|| data.name.clone(), |(_, name)| name.clone())
+            } else {
+                data.name.clone()
+            };
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Clip name"),
+            );
+            if response.changed() {
+                self.clip_name_edit = Some((data.clip_id, name.clone()));
+            }
+            if response.lost_focus()
+                || (response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+            {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() && trimmed != data.name {
+                    self.apply(Command::RenameClip {
+                        track_id: data.track_id,
+                        clip_id: data.clip_id,
+                        name: trimmed.to_owned(),
+                    });
+                }
+                self.clip_name_edit = None;
+            }
             ui.label(
                 RichText::new(format!("{} · {}", data.track_name, data.track_kind.label()))
                     .color(TEXT_DIM),
@@ -1407,27 +1755,71 @@ impl BeaconApp {
             }
         } else {
             let project = self.editor.project();
+            let settings = project.settings();
+            let project_name = project.name().to_owned();
+            let duration = project.timeline().duration();
+            let work_range = project.timeline().work_range();
+            let media_len = project.media().len();
             ui.label(RichText::new("No clip selected.").color(TEXT_DIM));
             ui.label("Click a clip in the timeline to inspect and edit it.");
             ui.separator();
-            ui.heading("Project");
-            let settings = project.settings();
-            ui.label(format!("Name  {}", project.name()));
-            ui.label(format!(
-                "Resolution  {}×{}",
-                settings.resolution().width(),
-                settings.resolution().height()
-            ));
-            ui.label(format!(
-                "Frame rate  {:.3} fps",
-                settings.frame_rate().fps()
-            ));
-            ui.label(format!("Audio  {} Hz", settings.sample_rate().get()));
-            ui.label(format!(
-                "Duration  {}",
-                self.timecode(project.timeline().duration())
-            ));
-            if let Some(range) = project.timeline().work_range() {
+            ui.heading("Project settings");
+            ui.label(format!("Name  {project_name}"));
+            let mut width = settings.resolution().width();
+            let mut height = settings.resolution().height();
+            let mut numerator = settings.frame_rate().numerator();
+            let mut denominator = settings.frame_rate().denominator();
+            let mut sample_rate = settings.sample_rate().get();
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label("Resolution");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut width).range(1..=16384))
+                    .changed();
+                ui.label("×");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut height).range(1..=16384))
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                ui.label("Frame rate");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut numerator).range(1..=1000))
+                    .changed();
+                ui.label("/");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut denominator).range(1..=1001))
+                    .changed();
+                ui.label(format!(
+                    "{:.3} fps",
+                    f64::from(numerator) / f64::from(denominator)
+                ));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Sample rate");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut sample_rate).range(8_000..=192_000))
+                    .changed();
+                ui.label("Hz");
+            });
+            if changed {
+                match (
+                    FrameRate::new(numerator, denominator),
+                    Resolution::new(width, height),
+                    SampleRate::new(sample_rate),
+                ) {
+                    (Ok(frame_rate), Ok(resolution), Ok(sample_rate)) => {
+                        self.apply(Command::SetProjectSettings {
+                            settings: ProjectSettings::new(frame_rate, resolution, sample_rate),
+                        });
+                    },
+                    _ => {
+                        self.error = Some("Invalid project settings. Check the values.".to_owned());
+                    },
+                }
+            }
+            ui.label(format!("Duration  {}", self.timecode(duration)));
+            if let Some(range) = work_range {
                 ui.label(format!(
                     "Work range  {} → {}",
                     self.timecode(range.start()),
@@ -1436,7 +1828,7 @@ impl BeaconApp {
             } else {
                 ui.label("Work range  not set");
             }
-            ui.label(format!("Media  {} assets", project.media().len()));
+            ui.label(format!("Media  {media_len} assets"));
             ui.separator();
             ui.label(
                 RichText::new(format!(
@@ -1561,6 +1953,7 @@ impl BeaconApp {
     }
 
     fn timeline_panel(&mut self, ui: &mut egui::Ui) {
+        let viewport_width = ui.available_width();
         ui.horizontal_wrapped(|ui| {
             let selected = self.selected;
             if ui
@@ -1595,6 +1988,25 @@ impl BeaconApp {
                 .clicked()
             {
                 self.duplicate_selected();
+            }
+            if ui
+                .add_enabled(selected.is_some(), egui::Button::new("Copy"))
+                .clicked()
+            {
+                self.copy_selected();
+            }
+            if ui
+                .add_enabled(selected.is_some(), egui::Button::new("Cut"))
+                .clicked()
+            {
+                self.cut_selected();
+            }
+            if ui
+                .add_enabled(self.clipboard.is_some(), egui::Button::new("Paste"))
+                .on_hover_text("Paste at the playhead (Ctrl+V)")
+                .clicked()
+            {
+                self.paste_clip();
             }
             if ui
                 .add_enabled(selected.is_some(), egui::Button::new("Move to playhead"))
@@ -1643,6 +2055,20 @@ impl BeaconApp {
             {
                 self.jump_to_next_marker();
             }
+            if ui
+                .button("◀ clip")
+                .on_hover_text("Select the previous clip ([)")
+                .clicked()
+            {
+                self.select_adjacent_clip(false);
+            }
+            if ui
+                .button("clip ▶")
+                .on_hover_text("Select the next clip (])")
+                .clicked()
+            {
+                self.select_adjacent_clip(true);
+            }
             ui.separator();
             if ui
                 .button("Mark in")
@@ -1679,6 +2105,17 @@ impl BeaconApp {
             ui.separator();
             ui.label(RichText::new("Zoom").color(TEXT_DIM));
             ui.add(egui::Slider::new(&mut self.zoom_px_per_second, 20.0..=240.0).show_value(false));
+            if ui
+                .button("Fit")
+                .on_hover_text("Fit the whole timeline into the view")
+                .clicked()
+            {
+                self.zoom_px_per_second = timeline_view::fit_pixels_per_second(
+                    viewport_width,
+                    self.editor.project().timeline().duration(),
+                    self.editor.project().settings().frame_rate(),
+                );
+            }
             ui.separator();
             ui.label(
                 RichText::new(format!("Playhead {}", self.timecode(self.playhead))).monospace(),
@@ -1836,6 +2273,59 @@ mod tests {
     }
 
     #[test]
+    fn project_settings_can_be_updated() {
+        let mut app = test_app();
+        app.apply(Command::SetProjectSettings {
+            settings: ProjectSettings::new(
+                FrameRate::new(24, 1).expect("frame rate"),
+                Resolution::new(1280, 720).expect("resolution"),
+                SampleRate::new(44_100).expect("sample rate"),
+            ),
+        });
+        let settings = app.editor.project().settings();
+        assert_eq!(settings.frame_rate().fps(), 24.0);
+        assert_eq!(settings.resolution().width(), 1280);
+        assert_eq!(settings.sample_rate().get(), 44_100);
+    }
+
+    #[test]
+    fn unused_assets_can_be_removed_from_the_library() {
+        let mut app = test_app();
+        let asset = MediaAsset::new(
+            AssetId::new(),
+            "unused.wav",
+            "media/unused.wav",
+            MediaKind::Audio,
+        )
+        .expect("asset");
+        let asset_id = asset.id();
+        app.apply(Command::AddMediaAsset { asset });
+        assert!(!app.asset_in_use(asset_id));
+        assert!(app.apply(Command::RemoveMediaAsset { asset_id }).is_some());
+        assert!(app.editor.project().media().get(asset_id).is_none());
+    }
+
+    #[test]
+    fn clip_rename_updates_the_inspector_name() {
+        let mut app = test_app();
+        let track = app.editor.project().timeline().tracks()[0].id();
+        let clip_id = app.editor.project().timeline().tracks()[0].clips()[0].id();
+        app.selected = Some(Selection {
+            track_id: track,
+            clip_id,
+        });
+        app.apply(Command::RenameClip {
+            track_id: track,
+            clip_id,
+            name: "Renamed".to_owned(),
+        });
+        assert_eq!(
+            app.selected_clip_data().expect("clip").name,
+            "Renamed".to_owned()
+        );
+    }
+
+    #[test]
     fn markers_can_be_added_navigated_and_removed() {
         let mut app = test_app();
         app.playhead = Frame::new(40);
@@ -1964,6 +2454,38 @@ mod tests {
                 .range(),
             TimeRange::new(Frame::new(40), Frame::new(40))
         );
+    }
+
+    #[test]
+    fn adjacent_clip_selection_moves_through_the_timeline() {
+        let mut app = test_app();
+        app.select_adjacent_clip(true);
+        let first = app.selected.expect("first clip");
+        app.select_adjacent_clip(true);
+        let second = app.selected.expect("second clip");
+        assert_ne!(first.clip_id, second.clip_id);
+        app.select_adjacent_clip(false);
+        assert_eq!(app.selected, Some(first));
+    }
+
+    #[test]
+    fn copy_and_paste_preserve_effects() {
+        let mut app = test_app();
+        let track = app.editor.project().timeline().tracks()[0].id();
+        let clip = app.editor.project().timeline().tracks()[0].clips()[0].clone();
+        let clip_id = clip.id();
+        app.selected = Some(Selection {
+            track_id: track,
+            clip_id,
+        });
+        assert!(app.copy_selected());
+        app.playhead = Frame::new(330);
+        app.paste_clip();
+        assert!(app.error.is_none());
+        let pasted = app.selected_clip_data().expect("pasted selection");
+        assert_ne!(pasted.clip_id, clip_id);
+        assert_eq!(pasted.effects.len(), 1);
+        assert_eq!(pasted.range.start(), Frame::new(330));
     }
 
     #[test]
@@ -2126,7 +2648,7 @@ mod tests {
     fn preview_cache_evicts_old_frames() {
         let mut app = test_app();
         let ctx = egui::Context::default();
-        let resolution = beacon_core::Resolution::new(1, 1).expect("resolution");
+        let resolution = Resolution::new(1, 1).expect("resolution");
         for index in 0..=PREVIEW_CACHE_CAPACITY {
             let request = PreviewFrameRequest {
                 asset_id: AssetId::new(),

@@ -167,6 +167,30 @@ pub fn tool_catalog() -> Vec<ToolDescriptor> {
             }),
         },
         ToolDescriptor {
+            name: "beacon_validate_command".to_owned(),
+            description: "Validate and preview one structured editing command without mutating                           the project or history. Returns the command result when valid."
+                .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "object",
+                        "description": "A Beacon command object.",
+                        "required": ["command"],
+                        "properties": {
+                            "command": {
+                                "type": "string",
+                                "enum": COMMAND_NAMES
+                            }
+                        },
+                        "additionalProperties": true
+                    }
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
             name: "beacon_undo".to_owned(),
             description: "Undo the most recent editing command.".to_owned(),
             input_schema: json!({
@@ -268,6 +292,33 @@ pub fn execute_tool(
             let result = editor.execute(&command)?;
             Ok(ToolResponse::text(serde_json::to_string_pretty(&result)?))
         },
+        "beacon_validate_command" => {
+            let command_value =
+                arguments
+                    .get("command")
+                    .ok_or_else(|| AiError::InvalidArguments {
+                        tool: name.to_owned(),
+                        message: "missing `command` field".to_owned(),
+                    })?;
+            let command: Command =
+                serde_json::from_value(command_value.clone()).map_err(|error| {
+                    AiError::InvalidArguments {
+                        tool: name.to_owned(),
+                        message: error.to_string(),
+                    }
+                })?;
+            let mut preview = Editor::new(editor.project().clone());
+            match preview.execute(&command) {
+                Ok(result) => Ok(ToolResponse::text(serde_json::to_string_pretty(&json!({
+                    "valid": true,
+                    "result": result
+                }))?)),
+                Err(error) => Ok(ToolResponse::text(serde_json::to_string_pretty(&json!({
+                    "valid": false,
+                    "error": error.to_string()
+                }))?)),
+            }
+        },
         "beacon_undo" => {
             if editor.undo() {
                 Ok(ToolResponse::text("Undid the most recent command."))
@@ -347,6 +398,7 @@ pub fn project_snapshot(project: &Project) -> Value {
                 "name": track.name(),
                 "kind": track.kind(),
                 "muted": track.muted(),
+                "solo": track.solo(),
                 "locked": track.locked(),
                 "clips": clips
             })
@@ -403,7 +455,7 @@ pub fn project_snapshot(project: &Project) -> Value {
 mod tests {
     use super::*;
     use beacon_command::EntityRef;
-    use beacon_core::{AssetId, Frame};
+    use beacon_core::{AssetId, ClipId, Frame, TrackId};
     use beacon_effects::{
         EffectInstance, EffectRegistry, EffectTypeId, KeyframeInterpolation, ParameterValue,
     };
@@ -438,6 +490,7 @@ mod tests {
                 "beacon_get_project",
                 "beacon_list_commands",
                 "beacon_execute_command",
+                "beacon_validate_command",
                 "beacon_undo",
                 "beacon_redo",
                 "beacon_open_project",
@@ -455,6 +508,46 @@ mod tests {
                 .len(),
             COMMAND_NAMES.len()
         );
+    }
+
+    #[test]
+    fn validate_command_does_not_mutate_the_project() {
+        let (mut editor, _) = editor();
+        let response = execute_tool(
+            &mut editor,
+            "beacon_validate_command",
+            &json!({
+                "command": {
+                    "command": "rename_project",
+                    "name": "Preview"
+                }
+            }),
+        )
+        .expect("validate");
+        assert!(!response.is_error);
+        assert!(response.content[0].text.contains("\"valid\": true"));
+        assert_eq!(editor.project().name(), "AI");
+        assert!(!editor.can_undo());
+    }
+
+    #[test]
+    fn validate_command_reports_invalid_edits() {
+        let (mut editor, _) = editor();
+        let response = execute_tool(
+            &mut editor,
+            "beacon_validate_command",
+            &json!({
+                "command": {
+                    "command": "remove_clip",
+                    "track_id": TrackId::new(),
+                    "clip_id": ClipId::new()
+                }
+            }),
+        )
+        .expect("validate");
+        assert!(!response.is_error);
+        assert!(response.content[0].text.contains("\"valid\": false"));
+        assert!(!editor.can_undo());
     }
 
     #[test]
@@ -486,6 +579,20 @@ mod tests {
         assert_eq!(snapshot["markers"][0]["name"], "Intro");
         assert_eq!(snapshot["markers"][0]["frame"], 45);
         assert_eq!(snapshot["markers"][0]["color"], "green");
+    }
+
+    #[test]
+    fn project_snapshot_includes_track_state() {
+        let (mut editor, _) = editor();
+        let track = editor.project().timeline().tracks()[0].id();
+        editor
+            .execute(&Command::SetTrackSolo {
+                track_id: track,
+                solo: true,
+            })
+            .expect("solo");
+        let snapshot = project_snapshot(editor.project());
+        assert_eq!(snapshot["tracks"][0]["solo"], true);
     }
 
     #[test]
@@ -686,6 +793,9 @@ mod tests {
                 .len(),
             MCP_PROTOCOL_VERSIONS.len()
         );
-        assert_eq!(manifest["tools"].as_array().expect("tools").len(), 7);
+        assert_eq!(
+            manifest["tools"].as_array().expect("tools").len(),
+            tool_catalog().len()
+        );
     }
 }

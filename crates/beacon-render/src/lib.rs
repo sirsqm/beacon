@@ -125,8 +125,9 @@ pub fn plan_frame(project: &Project, frame: Frame) -> RenderPlan {
         frame,
         ..RenderPlan::default()
     };
+    let any_solo = project.timeline().tracks().iter().any(|track| track.solo());
     for track in project.timeline().tracks() {
-        if track.muted() {
+        if track.muted() || (any_solo && !track.solo()) {
             continue;
         }
         for clip in track.clips_at(frame) {
@@ -230,6 +231,31 @@ mod tests {
             .set_track_muted(track, true)
             .expect("mute");
         assert!(plan_frame(&project, Frame::new(25)).is_empty());
+    }
+
+    #[test]
+    fn solo_tracks_isolate_layers() {
+        let (mut project, track, _) = project_with_clip(TrackKind::Video);
+        let other = project
+            .timeline_mut()
+            .add_track("Other", TrackKind::Video)
+            .expect("track");
+        let asset_id = project.media().iter().next().expect("asset").id();
+        let clip = Clip::new(
+            asset_id,
+            "other",
+            TimeRange::new(Frame::new(10), Frame::new(100)),
+            Frame::ZERO,
+        )
+        .expect("clip");
+        project.timeline_mut().add_clip(other, clip).expect("clip");
+        project
+            .timeline_mut()
+            .set_track_solo(track, true)
+            .expect("solo");
+        let plan = plan_frame(&project, Frame::new(25));
+        assert_eq!(plan.video_layers.len(), 1);
+        assert_eq!(plan.video_layers[0].track_id, track);
     }
 
     #[test]

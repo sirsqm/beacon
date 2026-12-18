@@ -109,6 +109,26 @@ impl Clip {
         Ok(())
     }
 
+    /// Creates a copy of this clip at a new timeline start.
+    ///
+    /// The copy receives a new clip identifier and keeps the source range,
+    /// enabled state, effects, and effect keyframes.
+    pub fn duplicate_at(
+        &self,
+        new_start: Frame,
+        name: impl Into<String>,
+    ) -> Result<Self, TimelineError> {
+        let mut duplicate = Self::new(
+            self.asset_id,
+            name,
+            TimeRange::new(new_start, self.range.duration()),
+            self.source_start,
+        )?;
+        duplicate.enabled = self.enabled;
+        duplicate.effects = self.effects.clone();
+        Ok(duplicate)
+    }
+
     /// Enables or disables the clip.
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;

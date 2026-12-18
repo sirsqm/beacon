@@ -108,6 +108,20 @@ impl MarkerColor {
         Self::Grey,
     ];
 
+    /// Returns the next colour in palette order, wrapping around.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Blue => Self::Green,
+            Self::Green => Self::Yellow,
+            Self::Yellow => Self::Orange,
+            Self::Orange => Self::Red,
+            Self::Red => Self::Purple,
+            Self::Purple => Self::Grey,
+            Self::Grey => Self::Blue,
+        }
+    }
+
     /// Returns a human-readable label.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -133,6 +147,15 @@ mod tests {
             Marker::new(Frame::ZERO, "  ", MarkerColor::Blue),
             Err(TimelineError::EmptyMarkerName)
         ));
+    }
+
+    #[test]
+    fn marker_colors_cycle_through_the_palette() {
+        let mut color = MarkerColor::Blue;
+        for _ in 0..MarkerColor::ALL.len() {
+            color = color.next();
+        }
+        assert_eq!(color, MarkerColor::Blue);
     }
 
     #[test]

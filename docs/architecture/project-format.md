@@ -31,6 +31,7 @@ versioned and validated on load.
         "name": "Video 1",
         "kind": "video",
         "muted": false,
+        "solo": false,
         "locked": false,
         "clips": [
           {
@@ -102,6 +103,10 @@ JSON, while still supporting shared media elsewhere on disk.
 ## Invariants
 
 - Project and track names are non-empty after trimming.
+- Tracks are stored in composite order, bottom to top. Reordering tracks changes
+  the order in which visual layers are composited.
+- Track mute, solo, and lock flags default to `false` when absent, so older
+  projects remain readable.
 - Frame rates are rational and within `1..=1000` fps.
 - Resolutions have non-zero width and height.
 - Sample rates are within `8000..=192000` Hz.

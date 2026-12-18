@@ -33,13 +33,14 @@ editing. Project open and save are session operations, not editing commands.
 
 ## Tool catalog
 
-`beacon_ai::tool_catalog()` returns seven tools:
+`beacon_ai::tool_catalog()` returns eight tools:
 
 | Tool | Purpose |
 | --- | --- |
 | `beacon_get_project` | Read-only snapshot of settings, tracks, clips, effects, media |
 | `beacon_list_commands` | Discover supported command names |
 | `beacon_execute_command` | Apply one validated, undoable command |
+| `beacon_validate_command` | Validate a command without mutating the project or history |
 | `beacon_undo` | Undo the most recent command |
 | `beacon_redo` | Redo the most recently undone command |
 | `beacon_open_project` | Load a project file and replace the editor session |
@@ -71,6 +72,9 @@ project-derived JSON without consuming a tool call. See
 The inner object is a `beacon_command::Command`, tagged by `command`. Commands
 are validated exactly as they are from the desktop UI. Invalid IDs, overlaps,
 locked tracks, and source overruns return errors without mutating the project.
+`beacon_validate_command` runs the same validation against a disposable copy of
+the project and returns `{"valid": true, "result": …}` or
+`{"valid": false, "error": …}`, so an agent can check an edit before applying it.
 Effect keyframes are part of the project snapshot and are edited with
 `set_effect_keyframe`, `remove_effect_keyframe`, and `clear_effect_keyframes`.
 

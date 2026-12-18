@@ -46,9 +46,9 @@ mixdown tests and future playback/export backends.
 
 ### `beacon-timeline`
 
-`Timeline`, `Track`, `Clip`, and `TrackKind`. Owns overlap, lock, split, trim,
-move, and effect-attachment rules. `Timeline::validate` is the post-load
-integrity check.
+`Timeline`, `Track`, `Clip`, and `TrackKind`. Owns overlap, lock, track
+mute/solo state, track reordering, split, trim, move, and effect-attachment
+rules. `Timeline::validate` is the post-load integrity check.
 
 ### `beacon-project`
 
@@ -71,16 +71,16 @@ the `FrameRenderer` trait. `plan_frame` is pure and testable.
 
 `Command` enum, `CommandResult`, `CommandError`, and `Editor` with snapshot-based
 undo/redo. Timeline operations include split, trim, roll, ripple trim, move,
-duplicate, ripple delete, source slip, marker management, in/out work-range
-selection, and ripple range deletion. Effect parameter keyframes are edited
-through the same command path. This is the only supported editing mutation
-path.
+duplicate, insert/copy, ripple delete, source slip, track mute/solo/lock,
+track reordering, marker management, in/out work-range selection, and ripple
+range deletion. Effect parameter keyframes are edited through the same command
+path. This is the only supported editing mutation path.
 
 ### `beacon-ai`
 
 MCP protocol constants, `ToolDescriptor`, `ToolResponse`, `tool_catalog`,
 `server_manifest`, `project_snapshot`, and `execute_tool`. It translates JSON
-tool calls into commands and exposes undo/redo tools.
+tool calls into commands and exposes validation and undo/redo tools.
 
 ### `beacon-mcp`
 
@@ -93,8 +93,11 @@ and executes tool calls. It has no UI, network listener, or shell access.
 Native desktop shell built on `eframe`/`egui`. Panels: toolbar, media bin,
 preview, inspector, timeline, status bar. The preview requests decoded frames
 from the media worker and keeps a bounded texture cache. The timeline is painted
-directly and dispatches `TimelineAction`s back to the app. The inspector edits
-effect keyframes at the playhead, and playback can loop within the work range.
+directly and dispatches `TimelineAction`s back to the app. The media bin manages
+track state and unused-asset removal. The inspector edits clip names, project
+settings, and effect keyframes at the playhead. Playback can loop within the
+work range, and the timeline supports zoom-to-fit and previous/next clip
+navigation.
 
 ### `beacon-app`
 
