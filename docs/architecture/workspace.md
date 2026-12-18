@@ -69,9 +69,10 @@ the `FrameRenderer` trait. `plan_frame` is pure and testable.
 ### `beacon-command`
 
 `Command` enum, `CommandResult`, `CommandError`, and `Editor` with snapshot-based
-undo/redo. Timeline operations include split, trim, move, duplicate, ripple
-delete, source slip, marker management, in/out work-range selection, and ripple
-range deletion. This is the only supported editing mutation path.
+undo/redo. Timeline operations include split, trim, roll, ripple trim, move,
+duplicate, ripple delete, source slip, marker management, in/out work-range
+selection, and ripple range deletion. This is the only supported editing
+mutation path.
 
 ### `beacon-ai`
 

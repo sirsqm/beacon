@@ -199,6 +199,68 @@ impl BeaconApp {
         });
     }
 
+    fn roll_with_next_target(&self) -> Option<(Selection, Selection)> {
+        let selection = self.selected?;
+        let track = self.editor.project().timeline().track(selection.track_id)?;
+        let index = track
+            .clips()
+            .iter()
+            .position(|clip| clip.id() == selection.clip_id)?;
+        let left = track.clips().get(index)?;
+        let right = track.clips().get(index + 1)?;
+        if left.range().end() != right.range().start()
+            || self.playhead <= left.range().start()
+            || self.playhead >= right.range().end()
+        {
+            return None;
+        }
+        Some((
+            selection,
+            Selection {
+                track_id: selection.track_id,
+                clip_id: right.id(),
+            },
+        ))
+    }
+
+    fn roll_with_next(&mut self) {
+        let Some((left, right)) = self.roll_with_next_target() else {
+            self.status =
+                "Select a clip with an adjacent next clip and place the playhead inside the pair."
+                    .to_owned();
+            return;
+        };
+        self.apply(Command::RollEdit {
+            track_id: left.track_id,
+            left_clip_id: left.clip_id,
+            right_clip_id: right.clip_id,
+            at: self.playhead,
+        });
+    }
+
+    fn can_ripple_trim_selected(&self) -> bool {
+        let Some(data) = self.selected_clip_data() else {
+            return false;
+        };
+        self.playhead > data.range.start() && self.playhead != data.range.end()
+    }
+
+    fn ripple_trim_selected(&mut self) {
+        let Some(data) = self.selected_clip_data() else {
+            return;
+        };
+        if self.playhead <= data.range.start() || self.playhead == data.range.end() {
+            self.status = "Place the playhead inside or after the selected clip.".to_owned();
+            return;
+        }
+        self.apply(Command::RippleTrimClip {
+            track_id: data.track_id,
+            clip_id: data.clip_id,
+            new_start: data.range.start(),
+            new_end: self.playhead,
+        });
+    }
+
     fn add_marker_at_playhead(&mut self) {
         let number = self.editor.project().timeline().markers().len() + 1;
         self.apply(Command::AddMarker {
@@ -667,6 +729,8 @@ impl BeaconApp {
             marker,
             set_in,
             set_out,
+            roll,
+            ripple_trim,
             previous_marker,
             next_marker,
             home,
@@ -692,6 +756,8 @@ impl BeaconApp {
                 !command && input.key_pressed(egui::Key::M),
                 !command && input.key_pressed(egui::Key::I),
                 !command && input.key_pressed(egui::Key::O),
+                !command && !shift && input.key_pressed(egui::Key::R),
+                !command && shift && input.key_pressed(egui::Key::R),
                 !command && input.key_pressed(egui::Key::Comma),
                 !command && input.key_pressed(egui::Key::Period),
                 input.key_pressed(egui::Key::Home),
@@ -762,6 +828,12 @@ impl BeaconApp {
         }
         if set_out {
             self.set_out_point();
+        }
+        if roll {
+            self.roll_with_next();
+        }
+        if ripple_trim {
+            self.ripple_trim_selected();
         }
         if previous_marker {
             self.jump_to_previous_marker();
@@ -1394,6 +1466,25 @@ impl BeaconApp {
                     new_start: self.playhead,
                 });
             }
+            let can_roll = self.roll_with_next_target().is_some();
+            if ui
+                .add_enabled(can_roll, egui::Button::new("Roll with next"))
+                .on_hover_text("Move the edit point between this clip and the next (R)")
+                .clicked()
+            {
+                self.roll_with_next();
+            }
+            let can_ripple_trim = self.can_ripple_trim_selected();
+            if ui
+                .add_enabled(
+                    can_ripple_trim,
+                    egui::Button::new("Ripple trim to playhead"),
+                )
+                .on_hover_text("Trim the out point and shift later clips (Shift+R)")
+                .clicked()
+            {
+                self.ripple_trim_selected();
+            }
             ui.separator();
             if ui.button("Add marker").clicked() {
                 self.add_marker_at_playhead();
@@ -1643,6 +1734,95 @@ mod tests {
 
         app.ripple_delete_range();
         assert!(app.status.contains("Set both in and out points"));
+    }
+
+    #[test]
+    fn roll_and_ripple_trim_controls_follow_the_selection() {
+        let mut app = test_app();
+        let asset_id = app
+            .editor
+            .project()
+            .media()
+            .iter()
+            .next()
+            .expect("asset")
+            .id();
+        app.apply(Command::AddTrack {
+            name: "Edit track".to_owned(),
+            kind: TrackKind::Video,
+        });
+        let track_id = app
+            .editor
+            .project()
+            .timeline()
+            .tracks()
+            .last()
+            .expect("track")
+            .id();
+        app.apply(Command::AddClip {
+            track_id,
+            asset_id,
+            name: "left".to_owned(),
+            start: Frame::ZERO,
+            duration: Frame::new(50),
+            source_start: Frame::ZERO,
+        });
+        let left = app
+            .editor
+            .project()
+            .timeline()
+            .tracks()
+            .last()
+            .expect("track")
+            .clips()[0]
+            .id();
+        app.apply(Command::AddClip {
+            track_id,
+            asset_id,
+            name: "right".to_owned(),
+            start: Frame::new(50),
+            duration: Frame::new(50),
+            source_start: Frame::new(50),
+        });
+        let right = app
+            .editor
+            .project()
+            .timeline()
+            .tracks()
+            .last()
+            .expect("track")
+            .clips()[1]
+            .id();
+
+        app.selected = Some(Selection {
+            track_id,
+            clip_id: left,
+        });
+        app.playhead = Frame::new(60);
+        assert!(app.roll_with_next_target().is_some());
+        app.roll_with_next();
+        assert_eq!(
+            app.editor
+                .project()
+                .timeline()
+                .clip(track_id, right)
+                .expect("right")
+                .range(),
+            TimeRange::new(Frame::new(60), Frame::new(40))
+        );
+
+        app.playhead = Frame::new(40);
+        assert!(app.can_ripple_trim_selected());
+        app.ripple_trim_selected();
+        assert_eq!(
+            app.editor
+                .project()
+                .timeline()
+                .clip(track_id, right)
+                .expect("right")
+                .range(),
+            TimeRange::new(Frame::new(40), Frame::new(40))
+        );
     }
 
     #[test]

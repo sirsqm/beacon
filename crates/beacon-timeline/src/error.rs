@@ -56,6 +56,24 @@ pub enum TimelineError {
         /// Frames available before the current source start.
         available: Frame,
     },
+    /// A roll edit requires two clips that share an edit point.
+    #[error("clips {left} and {right} are not adjacent")]
+    ClipsNotAdjacent {
+        /// Left clip.
+        left: ClipId,
+        /// Right clip.
+        right: ClipId,
+    },
+    /// A roll edit point must lie strictly inside the adjacent pair.
+    #[error("roll point {at} must lie inside {start}..{end}")]
+    InvalidRoll {
+        /// Requested edit point.
+        at: Frame,
+        /// Start of the left clip.
+        start: Frame,
+        /// End of the right clip.
+        end: Frame,
+    },
     /// No effect with this identifier exists on the clip.
     #[error("effect {0} was not found")]
     EffectNotFound(EffectId),

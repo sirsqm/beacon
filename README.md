@@ -31,8 +31,9 @@ GPU compositing, and export encoding are not implemented yet.
 
 - A Cargo workspace with explicit crate boundaries and a dependency-safe graph.
 - Frame-accurate time, typed identifiers, and validated timeline edits,
-  including split, trim, move, duplicate, ripple delete, source slip, markers,
-  in/out points, ripple range deletion, and clip-edge snapping.
+  including split, trim, roll, ripple trim, move, duplicate, ripple delete,
+  source slip, markers, in/out points, ripple range deletion, and clip-edge
+  snapping.
 - Project documents with versioned JSON serialization, round-trip tests, and
   media paths that stay portable when media lives under the project directory.
 - A structured command layer with validation, structured results, and undo/redo.
@@ -44,9 +45,9 @@ GPU compositing, and export encoding are not implemented yet.
 - A native desktop shell built with `eframe`/`egui` and `wgpu`:
   media bin with thumbnails and waveforms, preview of decoded frames at the
   playhead, inspector, effect controls, and an interactive timeline with
-  scrubbing, selection, dragging, splitting, trimming, duplication, ripple
-  deletion, source slipping, markers, in/out range selection, ripple range
-  deletion, snapping, and track controls.
+  scrubbing, selection, dragging, splitting, trimming, roll edits, ripple
+  trimming, duplication, ripple deletion, source slipping, markers, in/out
+  range selection, ripple range deletion, snapping, and track controls.
 - Keyboard shortcuts for playback, navigation, editing, markers, and range
   selection.
 - Formatting, linting, documentation, test, and cross-platform CI configuration.
@@ -137,6 +138,11 @@ shades the range and labels its edges. **Shift+Delete** ripple-deletes the range
 on every unlocked track: fully covered clips are removed, edge clips are
 trimmed, clips spanning the range are split, and later clips close the gap.
 
+With a clip selected, **R** rolls the shared edit point with the next adjacent
+clip using the playhead as the new boundary. **Shift+R** ripple-trims the
+selected clip's out point to the playhead and shifts later clips by the same
+delta. Both edits validate source availability and remain fully undoable.
+
 ### Keyboard shortcuts
 
 | Shortcut | Action |
@@ -149,6 +155,8 @@ trimmed, clips spanning the range are split, and later clips close the gap.
 | `M` | Add a marker at the playhead |
 | `I` / `O` | Set the work-range in / out point |
 | `Shift+Delete` / `Shift+Backspace` | Ripple-delete the work range |
+| `R` | Roll the selected clip's edit point with the next adjacent clip |
+| `Shift+R` | Ripple-trim the selected clip's out point to the playhead |
 | `S` | Split the selected clip at the playhead |
 | `Ctrl+D` | Duplicate the selected clip |
 | `Delete` / `Backspace` | Remove the selected clip |

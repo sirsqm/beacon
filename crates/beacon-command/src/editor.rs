@@ -506,6 +506,174 @@ mod tests {
     }
 
     #[test]
+    fn roll_and_ripple_trim_commands_update_timeline_and_history() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let first = editor
+            .execute(&Command::AddClip {
+                track_id: video_track,
+                asset_id,
+                name: "first".to_owned(),
+                start: Frame::ZERO,
+                duration: Frame::new(50),
+                source_start: Frame::ZERO,
+            })
+            .expect("add first");
+        let EntityRef::Clip(first_id) = first.created[0] else {
+            panic!("expected first clip");
+        };
+        let second = editor
+            .execute(&Command::AddClip {
+                track_id: video_track,
+                asset_id,
+                name: "second".to_owned(),
+                start: Frame::new(50),
+                duration: Frame::new(50),
+                source_start: Frame::new(50),
+            })
+            .expect("add second");
+        let EntityRef::Clip(second_id) = second.created[0] else {
+            panic!("expected second clip");
+        };
+
+        editor
+            .execute(&Command::RollEdit {
+                track_id: video_track,
+                left_clip_id: first_id,
+                right_clip_id: second_id,
+                at: Frame::new(60),
+            })
+            .expect("roll edit");
+        let first_clip = editor
+            .project()
+            .timeline()
+            .clip(video_track, first_id)
+            .expect("first");
+        assert_eq!(
+            first_clip.range(),
+            TimeRange::new(Frame::ZERO, Frame::new(60))
+        );
+        let second_clip = editor
+            .project()
+            .timeline()
+            .clip(video_track, second_id)
+            .expect("second");
+        assert_eq!(
+            second_clip.range(),
+            TimeRange::new(Frame::new(60), Frame::new(40))
+        );
+        assert_eq!(second_clip.source_start(), Frame::new(60));
+
+        editor
+            .execute(&Command::RippleTrimClip {
+                track_id: video_track,
+                clip_id: first_id,
+                new_start: Frame::ZERO,
+                new_end: Frame::new(40),
+            })
+            .expect("ripple trim");
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, first_id)
+                .expect("first")
+                .range(),
+            TimeRange::new(Frame::ZERO, Frame::new(40))
+        );
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, second_id)
+                .expect("second")
+                .range(),
+            TimeRange::new(Frame::new(40), Frame::new(40))
+        );
+        assert!(editor.undo());
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, second_id)
+                .expect("second")
+                .range()
+                .start(),
+            Frame::new(60)
+        );
+        assert!(editor.undo());
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, first_id)
+                .expect("first")
+                .range(),
+            TimeRange::new(Frame::ZERO, Frame::new(50))
+        );
+    }
+
+    #[test]
+    fn roll_and_ripple_trim_check_source_bounds() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let first = editor
+            .execute(&Command::AddClip {
+                track_id: video_track,
+                asset_id,
+                name: "first".to_owned(),
+                start: Frame::ZERO,
+                duration: Frame::new(50),
+                source_start: Frame::new(250),
+            })
+            .expect("add first");
+        let EntityRef::Clip(first_id) = first.created[0] else {
+            panic!("expected first clip");
+        };
+        let second = editor
+            .execute(&Command::AddClip {
+                track_id: video_track,
+                asset_id,
+                name: "second".to_owned(),
+                start: Frame::new(50),
+                duration: Frame::new(50),
+                source_start: Frame::ZERO,
+            })
+            .expect("add second");
+        let EntityRef::Clip(second_id) = second.created[0] else {
+            panic!("expected second clip");
+        };
+
+        assert!(matches!(
+            editor.execute(&Command::RollEdit {
+                track_id: video_track,
+                left_clip_id: first_id,
+                right_clip_id: second_id,
+                at: Frame::new(60),
+            }),
+            Err(CommandError::SourceRangeExceeded { requested, available })
+                if requested == Frame::new(310) && available == Frame::new(300)
+        ));
+        assert!(matches!(
+            editor.execute(&Command::RippleTrimClip {
+                track_id: video_track,
+                clip_id: first_id,
+                new_start: Frame::ZERO,
+                new_end: Frame::new(60),
+            }),
+            Err(CommandError::SourceRangeExceeded { requested, available })
+                if requested == Frame::new(310) && available == Frame::new(300)
+        ));
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, first_id)
+                .expect("first")
+                .range(),
+            TimeRange::new(Frame::ZERO, Frame::new(50))
+        );
+    }
+
+    #[test]
     fn marker_commands_update_timeline_and_history() {
         let (mut editor, _, _, _) = editor_with_asset();
         let result = editor

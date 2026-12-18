@@ -43,7 +43,8 @@ Exit criteria: smooth preview of a multi-clip timeline with synchronized audio.
 ## Phase 3 — Editing depth
 
 - [x] Duplicate, ripple delete, and source slip edits.
-- [ ] Ripple trim, roll, and slide edits.
+- [x] Roll edits and ripple trimming.
+- [ ] Slide edits.
 - Transitions and keyframes.
 - Multi-selection and clipboard operations.
 - [x] Timeline markers and clip-edge snapping.

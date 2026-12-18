@@ -202,6 +202,28 @@ pub enum Command {
         /// New exclusive end frame.
         new_end: Frame,
     },
+    /// Rolls the shared edit point between two adjacent clips.
+    RollEdit {
+        /// Track containing both clips.
+        track_id: TrackId,
+        /// Left clip.
+        left_clip_id: ClipId,
+        /// Right clip.
+        right_clip_id: ClipId,
+        /// New shared edit point.
+        at: Frame,
+    },
+    /// Trims a clip and shifts later clips by the change at its out point.
+    RippleTrimClip {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to trim.
+        clip_id: ClipId,
+        /// New inclusive start frame.
+        new_start: Frame,
+        /// New exclusive end frame.
+        new_end: Frame,
+    },
     /// Renames a clip.
     RenameClip {
         /// Track containing the clip.
@@ -334,6 +356,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "move_clip_to_track",
     "split_clip",
     "trim_clip",
+    "roll_edit",
+    "ripple_trim_clip",
     "rename_clip",
     "set_clip_enabled",
     "add_effect",
@@ -374,6 +398,8 @@ impl Command {
             Self::MoveClipToTrack { .. } => "move_clip_to_track",
             Self::SplitClip { .. } => "split_clip",
             Self::TrimClip { .. } => "trim_clip",
+            Self::RollEdit { .. } => "roll_edit",
+            Self::RippleTrimClip { .. } => "ripple_trim_clip",
             Self::RenameClip { .. } => "rename_clip",
             Self::SetClipEnabled { .. } => "set_clip_enabled",
             Self::AddEffect { .. } => "add_effect",
@@ -420,6 +446,10 @@ impl Command {
             Self::MoveClipToTrack { .. } => "Move a clip to another track.",
             Self::SplitClip { .. } => "Split a clip at a frame.",
             Self::TrimClip { .. } => "Trim a clip to a new timeline range.",
+            Self::RollEdit { .. } => "Move the shared edit point between two adjacent clips.",
+            Self::RippleTrimClip { .. } => {
+                "Trim a clip and shift later clips by the out-point change."
+            },
             Self::RenameClip { .. } => "Rename a clip.",
             Self::SetClipEnabled { .. } => "Enable or disable a clip.",
             Self::AddEffect { .. } => "Add an effect instance to a clip.",
@@ -748,6 +778,148 @@ impl Command {
                     new_end.get()
                 )))
             },
+            Self::RollEdit {
+                track_id,
+                left_clip_id,
+                right_clip_id,
+                at,
+            } => {
+                let (
+                    left_asset_id,
+                    left_start,
+                    left_source_start,
+                    boundary,
+                    right_start,
+                    right_end,
+                    right_source_start,
+                    right_asset_id,
+                ) = {
+                    let timeline = project.timeline();
+                    let left = timeline
+                        .clip(*track_id, *left_clip_id)
+                        .ok_or(TimelineError::ClipNotFound(*left_clip_id))?;
+                    let right = timeline
+                        .clip(*track_id, *right_clip_id)
+                        .ok_or(TimelineError::ClipNotFound(*right_clip_id))?;
+                    (
+                        left.asset_id(),
+                        left.range().start(),
+                        left.source_start(),
+                        left.range().end(),
+                        right.range().start(),
+                        right.range().end(),
+                        right.source_start(),
+                        right.asset_id(),
+                    )
+                };
+                if boundary != right_start {
+                    return Err(TimelineError::ClipsNotAdjacent {
+                        left: *left_clip_id,
+                        right: *right_clip_id,
+                    }
+                    .into());
+                }
+                if *at <= left_start || *at >= right_end {
+                    return Err(TimelineError::InvalidRoll {
+                        at: *at,
+                        start: left_start,
+                        end: right_end,
+                    }
+                    .into());
+                }
+                let left_asset = project
+                    .media()
+                    .get(left_asset_id)
+                    .ok_or(CommandError::AssetNotFound(left_asset_id))?;
+                let left_source_end =
+                    left_source_start.saturating_add(at.saturating_sub(left_start));
+                if let Some(available) = left_asset.duration()
+                    && left_source_end > available
+                {
+                    return Err(CommandError::SourceRangeExceeded {
+                        requested: left_source_end,
+                        available,
+                    });
+                }
+                let delta = i128::from(at.get()) - i128::from(boundary.get());
+                let right_source = i128::from(right_source_start.get()) + delta;
+                if right_source < 0 {
+                    let shortfall = u64::try_from(-right_source).unwrap_or(u64::MAX);
+                    return Err(CommandError::SourceRangeUnderflow {
+                        shortfall: Frame::new(shortfall),
+                    });
+                }
+                let right_source = Frame::new(u64::try_from(right_source).map_err(|_| {
+                    CommandError::Invalid("roll source offset exceeds the frame range".to_owned())
+                })?);
+                let right_duration = right_end.saturating_sub(*at);
+                let right_source_end = right_source.saturating_add(right_duration);
+                let right_asset = project
+                    .media()
+                    .get(right_asset_id)
+                    .ok_or(CommandError::AssetNotFound(right_asset_id))?;
+                if let Some(available) = right_asset.duration()
+                    && right_source_end > available
+                {
+                    return Err(CommandError::SourceRangeExceeded {
+                        requested: right_source_end,
+                        available,
+                    });
+                }
+                project
+                    .timeline_mut()
+                    .roll_edit(*track_id, *left_clip_id, *right_clip_id, *at)?;
+                Ok(CommandResult::new(format!(
+                    "Rolled edit point to frame {}",
+                    at.get()
+                )))
+            },
+            Self::RippleTrimClip {
+                track_id,
+                clip_id,
+                new_start,
+                new_end,
+            } => {
+                let clip = project
+                    .timeline()
+                    .clip(*track_id, *clip_id)
+                    .ok_or(TimelineError::ClipNotFound(*clip_id))?;
+                let asset = project
+                    .media()
+                    .get(clip.asset_id())
+                    .ok_or(CommandError::AssetNotFound(clip.asset_id()))?;
+                let old_start = clip.range().start();
+                let source_start = if *new_start >= old_start {
+                    clip.source_start()
+                        .saturating_add(new_start.saturating_sub(old_start))
+                } else {
+                    let back = old_start.saturating_sub(*new_start);
+                    if back > clip.source_start() {
+                        return Err(CommandError::SourceRangeUnderflow {
+                            shortfall: back.saturating_sub(clip.source_start()),
+                        });
+                    }
+                    clip.source_start().saturating_sub(back)
+                };
+                let requested = source_start.saturating_add(new_end.saturating_sub(*new_start));
+                if let Some(available) = asset.duration()
+                    && requested > available
+                {
+                    return Err(CommandError::SourceRangeExceeded {
+                        requested,
+                        available,
+                    });
+                }
+                let affected = project
+                    .timeline_mut()
+                    .ripple_trim_clip(*track_id, *clip_id, *new_start, *new_end)?;
+                Ok(CommandResult::new(format!(
+                    "Ripple-trimmed clip to {}..{} and shifted {} clips",
+                    new_start.get(),
+                    new_end.get(),
+                    affected.len().saturating_sub(1)
+                )))
+            },
             Self::RenameClip {
                 track_id,
                 clip_id,
@@ -882,6 +1054,31 @@ mod tests {
         let decoded: Command = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(command, decoded);
         assert_eq!(Command::ClearInOut.name(), "clear_in_out");
+    }
+
+    #[test]
+    fn roll_and_ripple_trim_commands_round_trip_through_json() {
+        let roll = Command::RollEdit {
+            track_id: TrackId::new(),
+            left_clip_id: ClipId::new(),
+            right_clip_id: ClipId::new(),
+            at: Frame::new(30),
+        };
+        let json = serde_json::to_string(&roll).expect("serialize roll");
+        assert!(json.contains("\"command\":\"roll_edit\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize roll");
+        assert_eq!(roll, decoded);
+
+        let trim = Command::RippleTrimClip {
+            track_id: TrackId::new(),
+            clip_id: ClipId::new(),
+            new_start: Frame::new(10),
+            new_end: Frame::new(40),
+        };
+        let json = serde_json::to_string(&trim).expect("serialize trim");
+        assert!(json.contains("\"command\":\"ripple_trim_clip\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize trim");
+        assert_eq!(trim, decoded);
     }
 
     #[test]

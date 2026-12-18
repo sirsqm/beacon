@@ -405,6 +405,159 @@ impl Timeline {
         Ok(())
     }
 
+    /// Moves the shared edit point between two adjacent clips.
+    ///
+    /// The left clip's out point and the right clip's in point move together.
+    /// The right clip's source offset advances or retreats by the same delta so
+    /// its visible media stays continuous while its head is trimmed or extended.
+    pub fn roll_edit(
+        &mut self,
+        track_id: TrackId,
+        left_clip_id: ClipId,
+        right_clip_id: ClipId,
+        at: Frame,
+    ) -> Result<(), TimelineError> {
+        let index = self.track_index(track_id)?;
+        if self.tracks[index].locked() {
+            return Err(TimelineError::TrackLocked(track_id));
+        }
+        let left_index = self.tracks[index].clip_index(left_clip_id)?;
+        let right_index = self.tracks[index].clip_index(right_clip_id)?;
+        let (left_start, left_end, right_start, right_end, right_source_start) = {
+            let left = &self.tracks[index].clips[left_index];
+            let right = &self.tracks[index].clips[right_index];
+            (
+                left.range().start(),
+                left.range().end(),
+                right.range().start(),
+                right.range().end(),
+                right.source_start(),
+            )
+        };
+        if left_index == right_index || left_end != right_start {
+            return Err(TimelineError::ClipsNotAdjacent {
+                left: left_clip_id,
+                right: right_clip_id,
+            });
+        }
+        if at <= left_start || at >= right_end {
+            return Err(TimelineError::InvalidRoll {
+                at,
+                start: left_start,
+                end: right_end,
+            });
+        }
+        let delta = i128::from(at.get()) - i128::from(left_end.get());
+        let right_source = i128::from(right_source_start.get()) + delta;
+        if right_source < 0 {
+            let requested = Frame::new(u64::try_from(-right_source).unwrap_or(u64::MAX));
+            return Err(TimelineError::TrimOutOfSource {
+                requested,
+                available: right_source_start,
+            });
+        }
+        let right_source = Frame::new(u64::try_from(right_source).map_err(|_| {
+            TimelineError::TrimOutOfSource {
+                requested: Frame::new(u64::MAX),
+                available: right_source_start,
+            }
+        })?);
+        self.tracks[index].clips[left_index]
+            .set_range(TimeRange::new(left_start, at.saturating_sub(left_start)));
+        let right = &mut self.tracks[index].clips[right_index];
+        right.set_range(TimeRange::new(at, right_end.saturating_sub(at)));
+        right.set_source_start(right_source);
+        Ok(())
+    }
+
+    /// Trims a clip and shifts later clips by the change at its out point.
+    ///
+    /// This closes or opens the gap after the clip. The trimmed clip keeps its
+    /// new range; clips that started at or after the old out point move by the
+    /// same signed delta.
+    pub fn ripple_trim_clip(
+        &mut self,
+        track_id: TrackId,
+        clip_id: ClipId,
+        new_start: Frame,
+        new_end: Frame,
+    ) -> Result<Vec<ClipId>, TimelineError> {
+        if new_end <= new_start {
+            return Err(TimelineError::EmptyClip);
+        }
+        let index = self.track_index(track_id)?;
+        if self.tracks[index].locked() {
+            return Err(TimelineError::TrackLocked(track_id));
+        }
+        let clip_index = self.tracks[index].clip_index(clip_id)?;
+        let (old_start, old_end, old_source_start) = {
+            let clip = &self.tracks[index].clips[clip_index];
+            (
+                clip.range().start(),
+                clip.range().end(),
+                clip.source_start(),
+            )
+        };
+        let source_start = if new_start >= old_start {
+            old_source_start.saturating_add(new_start.saturating_sub(old_start))
+        } else {
+            let requested = old_start.saturating_sub(new_start);
+            if requested > old_source_start {
+                return Err(TimelineError::TrimOutOfSource {
+                    requested,
+                    available: old_source_start,
+                });
+            }
+            old_source_start.saturating_sub(requested)
+        };
+        let new_range = TimeRange::new(new_start, new_end.saturating_sub(new_start));
+        if new_start < old_start
+            && let Some(existing) = self.tracks[index]
+                .clips
+                .iter()
+                .filter(|clip| clip.id() != clip_id && clip.range().start() < old_end)
+                .find(|clip| clip.range().overlaps(new_range))
+        {
+            return Err(TimelineError::Overlap {
+                existing: existing.id(),
+                track: track_id,
+            });
+        }
+        let clip = &mut self.tracks[index].clips[clip_index];
+        clip.set_range(new_range);
+        clip.set_source_start(source_start);
+
+        let mut affected = vec![clip_id];
+        if new_end == old_end {
+            return Ok(affected);
+        }
+        if new_end > old_end {
+            let shift = new_end.saturating_sub(old_end);
+            for clip in &mut self.tracks[index].clips {
+                if clip.id() != clip_id && clip.range().start() >= old_end {
+                    clip.set_range(TimeRange::new(
+                        clip.range().start().saturating_add(shift),
+                        clip.range().duration(),
+                    ));
+                    affected.push(clip.id());
+                }
+            }
+        } else {
+            let shift = old_end.saturating_sub(new_end);
+            for clip in &mut self.tracks[index].clips {
+                if clip.id() != clip_id && clip.range().start() >= old_end {
+                    clip.set_range(TimeRange::new(
+                        clip.range().start().saturating_sub(shift),
+                        clip.range().duration(),
+                    ));
+                    affected.push(clip.id());
+                }
+            }
+        }
+        self.tracks[index].sort_clips();
+        Ok(affected)
+    }
+
     /// Duplicates a clip at a new timeline start frame.
     ///
     /// The copy receives a new clip identifier, a `(copy)` name suffix, and the
@@ -1158,6 +1311,167 @@ mod tests {
             TimeRange::new(Frame::ZERO, Frame::new(90))
         );
         assert_eq!(affected, vec![audio_clip]);
+    }
+
+    #[test]
+    fn roll_edit_moves_the_shared_boundary_and_right_source() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        let left = add_test_clip(&mut timeline, track, "left", 0, 50, 100);
+        let right = add_test_clip(&mut timeline, track, "right", 50, 50, 200);
+
+        timeline
+            .roll_edit(track, left, right, Frame::new(60))
+            .expect("roll right");
+        assert_eq!(
+            timeline.clip(track, left).expect("left").range(),
+            TimeRange::new(Frame::ZERO, Frame::new(60))
+        );
+        let right_clip = timeline.clip(track, right).expect("right");
+        assert_eq!(
+            right_clip.range(),
+            TimeRange::new(Frame::new(60), Frame::new(40))
+        );
+        assert_eq!(right_clip.source_start(), Frame::new(210));
+
+        timeline
+            .roll_edit(track, left, right, Frame::new(40))
+            .expect("roll left");
+        assert_eq!(
+            timeline.clip(track, left).expect("left").range(),
+            TimeRange::new(Frame::ZERO, Frame::new(40))
+        );
+        let right_clip = timeline.clip(track, right).expect("right");
+        assert_eq!(
+            right_clip.range(),
+            TimeRange::new(Frame::new(40), Frame::new(60))
+        );
+        assert_eq!(right_clip.source_start(), Frame::new(190));
+        timeline.validate().expect("valid timeline");
+    }
+
+    #[test]
+    fn roll_edit_rejects_non_adjacent_or_out_of_bounds_edits() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        let left = add_test_clip(&mut timeline, track, "left", 0, 50, 100);
+        let right = add_test_clip(&mut timeline, track, "right", 60, 40, 200);
+        assert!(matches!(
+            timeline.roll_edit(track, left, right, Frame::new(55)),
+            Err(TimelineError::ClipsNotAdjacent { .. })
+        ));
+        let adjacent = add_test_clip(&mut timeline, track, "adjacent", 50, 10, 0);
+        assert!(matches!(
+            timeline.roll_edit(track, left, adjacent, Frame::ZERO),
+            Err(TimelineError::InvalidRoll { .. })
+        ));
+        assert!(matches!(
+            timeline.roll_edit(track, left, adjacent, Frame::new(60)),
+            Err(TimelineError::InvalidRoll { .. })
+        ));
+    }
+
+    #[test]
+    fn roll_edit_cannot_move_past_the_right_source_start() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        let left = add_test_clip(&mut timeline, track, "left", 0, 50, 100);
+        let right = add_test_clip(&mut timeline, track, "right", 50, 50, 0);
+        assert!(matches!(
+            timeline.roll_edit(track, left, right, Frame::new(40)),
+            Err(TimelineError::TrimOutOfSource { .. })
+        ));
+    }
+
+    #[test]
+    fn ripple_trim_shifts_later_clips_by_the_out_point_delta() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        let first = add_test_clip(&mut timeline, track, "first", 0, 50, 100);
+        let second = add_test_clip(&mut timeline, track, "second", 60, 20, 200);
+        let third = add_test_clip(&mut timeline, track, "third", 100, 20, 300);
+
+        let affected = timeline
+            .ripple_trim_clip(track, first, Frame::ZERO, Frame::new(40))
+            .expect("trim shorter");
+        assert_eq!(
+            timeline.clip(track, first).expect("first").range(),
+            TimeRange::new(Frame::ZERO, Frame::new(40))
+        );
+        assert_eq!(
+            timeline.clip(track, second).expect("second").range(),
+            TimeRange::new(Frame::new(50), Frame::new(20))
+        );
+        assert_eq!(
+            timeline.clip(track, third).expect("third").range(),
+            TimeRange::new(Frame::new(90), Frame::new(20))
+        );
+        assert_eq!(affected, vec![first, second, third]);
+
+        let affected = timeline
+            .ripple_trim_clip(track, first, Frame::ZERO, Frame::new(55))
+            .expect("trim longer");
+        assert_eq!(
+            timeline.clip(track, first).expect("first").range(),
+            TimeRange::new(Frame::ZERO, Frame::new(55))
+        );
+        assert_eq!(
+            timeline.clip(track, second).expect("second").range(),
+            TimeRange::new(Frame::new(65), Frame::new(20))
+        );
+        assert_eq!(
+            timeline.clip(track, third).expect("third").range(),
+            TimeRange::new(Frame::new(105), Frame::new(20))
+        );
+        assert_eq!(affected, vec![first, second, third]);
+        timeline.validate().expect("valid timeline");
+    }
+
+    #[test]
+    fn ripple_trim_adjusts_source_offsets_and_rejects_overlaps() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        let previous = add_test_clip(&mut timeline, track, "previous", 0, 5, 0);
+        let target = add_test_clip(&mut timeline, track, "target", 10, 20, 100);
+
+        timeline
+            .ripple_trim_clip(track, target, Frame::new(12), Frame::new(30))
+            .expect("trim head");
+        let clip = timeline.clip(track, target).expect("target");
+        assert_eq!(clip.range(), TimeRange::new(Frame::new(12), Frame::new(18)));
+        assert_eq!(clip.source_start(), Frame::new(102));
+
+        assert!(matches!(
+            timeline.ripple_trim_clip(track, target, Frame::new(3), Frame::new(30)),
+            Err(TimelineError::Overlap { .. })
+        ));
+        assert_eq!(
+            timeline.clip(track, previous).expect("previous").range(),
+            TimeRange::new(Frame::ZERO, Frame::new(5))
+        );
+    }
+
+    #[test]
+    fn ripple_trim_cannot_move_before_the_source_start() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        let clip = add_test_clip(&mut timeline, track, "clip", 10, 20, 0);
+        assert!(matches!(
+            timeline.ripple_trim_clip(track, clip, Frame::new(5), Frame::new(30)),
+            Err(TimelineError::TrimOutOfSource { .. })
+        ));
     }
 
     #[test]
