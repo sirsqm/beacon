@@ -42,10 +42,13 @@ preview frames; Phase 2 replaces them with composited playback.
 - [x] Keep playback within the work range and loop on request.
 - [ ] Implement the first GPU `FrameRenderer` on `wgpu`.
 - [ ] Replace per-frame FFmpeg sidecar decode with a streaming decoder.
-- [ ] Make audio the master clock and compensate for device latency.
-- [ ] Add a resampling path for device rates that differ from the project.
-- [ ] Add transitions and motion/transform composition.
-- [ ] Add video scopes and loudness meters to the preview.
+- [x] Make audio the master clock and compensate for device latency.
+- [x] Mix at the device sample rate and channel count so source audio is
+  converted during decode.
+- [x] Add motion/transform composition.
+- [ ] Add transitions.
+- [x] Add a histogram scope and peak/RMS audio meters to the preview.
+- [ ] Add waveform, vectorscope, false-colour, and loudness (LUFS) scopes.
 
 Exit criteria: smooth preview of a multi-clip timeline with synchronized audio,
 at preview quality, without blocking editing. The current CPU path is the
@@ -56,7 +59,7 @@ steps.
 
 - [x] Duplicate, ripple delete, and source slip edits.
 - [x] Roll edits and ripple trimming.
-- [ ] Slide edits.
+- [x] Slide edits with neighbouring edit-point adjustment.
 - [x] Effect keyframe animation with linear, hold, and ease interpolation.
 - [ ] Transitions.
 - [x] Single-clip copy, cut, and paste with effects preserved.
@@ -104,7 +107,7 @@ output that looks successful.
 - [x] Expose command validation without mutating the project.
 - [ ] Add operation grouping, dry-run previews, and human approval flows.
 - [ ] Add export and render-inspection tools.
-- [ ] Add effect discovery, parameter editing, and keyframe tools.
+- [x] Add effect discovery; parameter and keyframe edits use the command tools.
 - [ ] Add media organisation, bin search, and asset relinking tools.
 - [ ] Add subtitle generation, rough-cut assistance, and transcript alignment as
   optional services, not core dependencies.
@@ -118,7 +121,8 @@ workspace.
 
 ### Editing and timeline
 
-- Slide edits and a slip monitor with previous/current/next frame context.
+- Slide edits are implemented; a slip monitor with previous/current/next frame
+  context remains.
 - Multi-selection across clips and tracks, linked audio/video selection, sync
   locks, and track targeting.
 - Transitions with handles, duration editing, and constant-power audio
@@ -136,8 +140,8 @@ workspace.
 
 ### Effects, colour, and compositing
 
-- Motion controls: position, scale, rotation, anchor point, crop, and blend
-  modes.
+- Motion controls: position, scale, and rotation are implemented; anchor point,
+  crop, and blend modes remain.
 - Blur, sharpen, glow, vignette, keying, and mask/matte effects.
 - Colour correction, curves, colour wheels, HSL secondary, and LUT support.
 - Linear-light compositing and colour management with explicit input/output
@@ -146,7 +150,8 @@ workspace.
 - Keyframe value/velocity graphs and Bezier influence handles.
 - Effect presets, favourites, and a searchable effects browser.
 - Transition definitions and a transition renderer.
-- Scopes: waveform, vectorscope, histogram, and false colour.
+- Scopes: histogram is implemented; waveform, vectorscope, and false colour
+  remain.
 
 ### Audio
 
@@ -154,7 +159,7 @@ workspace.
 - EQ, high-pass/low-pass, dynamics, limiter, delay, and reverb inserts.
 - Sends, submixes, and a master mix bus.
 - Track automation in read/latch/touch/write modes.
-- Audio clock as the playback master with latency compensation.
+- Audio clock as the playback master with latency compensation is implemented.
 - Resampling, channel mapping, and mono/stereo/surround handling.
 - Loudness (ITU-R BS.1770 / EBU R128) and true-peak meters.
 - Waveform rendering during playback and sample-accurate scrubbing.

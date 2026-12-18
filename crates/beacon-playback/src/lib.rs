@@ -9,6 +9,6 @@ mod audio;
 mod clock;
 mod render;
 
-pub use audio::{AudioOutput, AudioOutputError};
+pub use audio::{AudioLevels, AudioOutput, AudioOutputError};
 pub use clock::{PlaybackClock, PlaybackPosition};
 pub use render::{RenderJob, RenderWorker, RenderWorkerError, RenderedFrame};

@@ -110,9 +110,10 @@ Editing decisions use frames.
 `beacon-render::plan_frame` converts the project at a frame into ordered video
 and audio layers, including source frame offsets and effect chains. `CpuCompositor`
 consumes a `FrameSource`, decodes each layer at the requested output resolution,
-applies opacity/brightness/saturation, and blends the layers bottom to top.
-`MediaFrameSource` adapts a `MediaBackend` and the project media paths to that
-trait. A future GPU renderer can consume the same `RenderPlan`.
+applies opacity/brightness/saturation and affine transforms, and blends the
+layers bottom to top. `RgbaHistogram` derives scope counts from the finished
+frame. `MediaFrameSource` adapts a `MediaBackend` and the project media paths to
+that trait. A future GPU renderer can consume the same `RenderPlan`.
 
 `beacon-audio` provides deterministic buffer arithmetic, gain, and
 `mix_timeline`. The mixer walks audio tracks in order, applies track mute/solo,
@@ -120,11 +121,13 @@ clip enablement, `audio-gain`, and source offsets, converts frame boundaries to
 sample positions, then mixes decoded ranges into one interleaved buffer.
 `MediaAudioSource` adapts a `MediaBackend` to the mixer.
 
-`beacon-playback` owns real-time concerns: a monotonic `PlaybackClock`, a
+`beacon-playback` owns real-time concerns: a fallback `PlaybackClock`, a
 single-thread `RenderWorker` that composites frames asynchronously, and an
 `AudioOutput` that feeds a pre-mixed range to a `cpal` device stream through a
-lock-free ring buffer. The UI submits render jobs, drops stale frames, and stops
-audio when playback ends or the timeline changes.
+lock-free ring buffer. When audio is active, the device callback position and
+reported latency become the playback master; the UI falls back to the wall
+clock for silent timelines. The UI submits render jobs, drops stale frames, and
+stops audio when playback ends or the timeline changes.
 
 ## Media boundary
 
@@ -142,10 +145,10 @@ FFmpeg bindings backend will implement the same traits for lower-latency
 playback. See [ADR 0008](../adr/0008-media-backend.md).
 
 The desktop preview submits the current `RenderPlan` to the playback render
-worker and displays the latest completed composite. During playback the
-wall-clock playhead advances independently, so a slow decode drops frames
-instead of slowing the clock. The preview falls back to an asset thumbnail while
-the first composite is pending.
+worker and displays the latest completed composite. During playback the audio
+device (when present) supplies the playhead; a slow decode drops frames instead
+of slowing playback. The preview also draws a histogram and peak/RMS meter and
+falls back to an asset thumbnail while the first composite is pending.
 
 Media paths inside the project directory are saved relative to the project file
 and resolved against it on load. Media outside the project directory keeps an

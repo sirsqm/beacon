@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 beacon-command.workspace = true
 beacon-core.workspace = true
+beacon-effects.workspace = true
 beacon-project.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -20,7 +21,6 @@ thiserror.workspace = true
 workspace = true
 
 [dev-dependencies]
-beacon-effects.workspace = true
 beacon-media.workspace = true
 beacon-render.workspace = true
 beacon-timeline.workspace = true

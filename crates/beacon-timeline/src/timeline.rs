@@ -495,6 +495,93 @@ impl Timeline {
         Ok(())
     }
 
+    /// Slides a clip between its neighbours.
+    ///
+    /// The clip keeps its duration and source range. The previous clip's out
+    /// point and the next clip's in point move with the clip so the timeline
+    /// remains gapless.
+    pub fn slide_clip(
+        &mut self,
+        track_id: TrackId,
+        clip_id: ClipId,
+        delta: i64,
+    ) -> Result<Vec<ClipId>, TimelineError> {
+        let index = self.track_index(track_id)?;
+        if self.tracks[index].locked() {
+            return Err(TimelineError::TrackLocked(track_id));
+        }
+        let clip_index = self.tracks[index].clip_index(clip_id)?;
+        let range = self.tracks[index].clips[clip_index].range();
+        let previous_index = self.tracks[index]
+            .clips
+            .iter()
+            .position(|clip| clip.range().end() == range.start());
+        let next_index = self.tracks[index]
+            .clips
+            .iter()
+            .position(|clip| clip.range().start() == range.end());
+        let (Some(previous_index), Some(next_index)) = (previous_index, next_index) else {
+            return Err(TimelineError::SlideNeedsNeighbors(clip_id));
+        };
+        if delta == 0 {
+            return Ok(Vec::new());
+        }
+        let previous = &self.tracks[index].clips[previous_index];
+        let next = &self.tracks[index].clips[next_index];
+        let (previous_start, previous_end) = (previous.range().start(), previous.range().end());
+        let (next_start, next_end, next_source_start) = (
+            next.range().start(),
+            next.range().end(),
+            next.source_start(),
+        );
+        let delta = i128::from(delta);
+        let new_clip_start = i128::from(range.start().get()) + delta;
+        let new_clip_end = i128::from(range.end().get()) + delta;
+        let new_previous_end = i128::from(previous_end.get()) + delta;
+        let new_next_start = i128::from(next_start.get()) + delta;
+        let new_next_source = i128::from(next_source_start.get()) + delta;
+        if new_clip_start < 0
+            || new_previous_end <= i128::from(previous_start.get())
+            || new_next_start >= i128::from(next_end.get())
+        {
+            return Err(TimelineError::EmptyClip);
+        }
+        if new_next_source < 0 {
+            let requested = u64::try_from(-new_next_source).unwrap_or(u64::MAX);
+            return Err(TimelineError::TrimOutOfSource {
+                requested: Frame::new(requested),
+                available: next_source_start,
+            });
+        }
+        let new_clip_start =
+            Frame::new(u64::try_from(new_clip_start).map_err(|_| TimelineError::EmptyClip)?);
+        let new_clip_end =
+            Frame::new(u64::try_from(new_clip_end).map_err(|_| TimelineError::EmptyClip)?);
+        let new_previous_end =
+            Frame::new(u64::try_from(new_previous_end).map_err(|_| TimelineError::EmptyClip)?);
+        let new_next_start =
+            Frame::new(u64::try_from(new_next_start).map_err(|_| TimelineError::EmptyClip)?);
+        let new_next_source =
+            Frame::new(u64::try_from(new_next_source).map_err(|_| TimelineError::EmptyClip)?);
+        let previous_id = self.tracks[index].clips[previous_index].id();
+        let next_id = self.tracks[index].clips[next_index].id();
+        self.tracks[index].clips[previous_index].set_range(TimeRange::new(
+            previous_start,
+            new_previous_end.saturating_sub(previous_start),
+        ));
+        self.tracks[index].clips[clip_index].set_range(TimeRange::new(
+            new_clip_start,
+            new_clip_end.saturating_sub(new_clip_start),
+        ));
+        self.tracks[index].clips[next_index].set_range(TimeRange::new(
+            new_next_start,
+            next_end.saturating_sub(new_next_start),
+        ));
+        self.tracks[index].clips[next_index].set_source_start(new_next_source);
+        self.tracks[index].sort_clips();
+        Ok(vec![previous_id, clip_id, next_id])
+    }
+
     /// Trims a clip and shifts later clips by the change at its out point.
     ///
     /// This closes or opens the gap after the clip. The trimmed clip keeps its
@@ -1517,6 +1604,119 @@ mod tests {
         assert!(matches!(
             timeline.ripple_delete_range(Frame::new(10), Frame::new(10)),
             Err(TimelineError::EmptyRange)
+        ));
+    }
+
+    #[test]
+    fn slide_moves_the_clip_and_its_neighbours() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        let previous = add_test_clip(&mut timeline, track, "previous", 0, 10, 100);
+        let middle = add_test_clip(&mut timeline, track, "middle", 10, 10, 200);
+        let next = add_test_clip(&mut timeline, track, "next", 20, 10, 300);
+
+        let affected = timeline.slide_clip(track, middle, 2).expect("slide later");
+        assert_eq!(affected, vec![previous, middle, next]);
+        assert_eq!(
+            timeline.clip(track, previous).expect("previous").range(),
+            TimeRange::new(Frame::ZERO, Frame::new(12))
+        );
+        assert_eq!(
+            timeline.clip(track, middle).expect("middle").range(),
+            TimeRange::new(Frame::new(12), Frame::new(10))
+        );
+        let next_clip = timeline.clip(track, next).expect("next");
+        assert_eq!(
+            next_clip.range(),
+            TimeRange::new(Frame::new(22), Frame::new(8))
+        );
+        assert_eq!(next_clip.source_start(), Frame::new(302));
+        assert_eq!(
+            timeline.clip(track, middle).expect("middle").source_start(),
+            Frame::new(200)
+        );
+        timeline.validate().expect("valid timeline");
+    }
+
+    #[test]
+    fn slide_can_move_earlier_and_rejects_missing_neighbours() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        let previous = add_test_clip(&mut timeline, track, "previous", 0, 10, 100);
+        let middle = add_test_clip(&mut timeline, track, "middle", 10, 10, 200);
+        let next = add_test_clip(&mut timeline, track, "next", 20, 10, 300);
+
+        timeline
+            .slide_clip(track, middle, -2)
+            .expect("slide earlier");
+        assert_eq!(
+            timeline.clip(track, previous).expect("previous").range(),
+            TimeRange::new(Frame::ZERO, Frame::new(8))
+        );
+        assert_eq!(
+            timeline.clip(track, middle).expect("middle").range(),
+            TimeRange::new(Frame::new(8), Frame::new(10))
+        );
+        let next_clip = timeline.clip(track, next).expect("next");
+        assert_eq!(
+            next_clip.range(),
+            TimeRange::new(Frame::new(18), Frame::new(12))
+        );
+        assert_eq!(next_clip.source_start(), Frame::new(298));
+
+        assert!(matches!(
+            timeline.slide_clip(track, previous, 1),
+            Err(TimelineError::SlideNeedsNeighbors(_))
+        ));
+        assert!(matches!(
+            timeline.slide_clip(track, next, 1),
+            Err(TimelineError::SlideNeedsNeighbors(_))
+        ));
+        assert!(
+            timeline
+                .slide_clip(track, middle, 0)
+                .expect("no-op")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn slide_rejects_moves_that_exhaust_a_neighbour() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        add_test_clip(&mut timeline, track, "previous", 0, 1, 100);
+        let middle = add_test_clip(&mut timeline, track, "middle", 1, 10, 200);
+        add_test_clip(&mut timeline, track, "next", 11, 10, 300);
+
+        assert!(matches!(
+            timeline.slide_clip(track, middle, -1),
+            Err(TimelineError::EmptyClip)
+        ));
+        assert!(matches!(
+            timeline.slide_clip(track, middle, 10),
+            Err(TimelineError::EmptyClip)
+        ));
+    }
+
+    #[test]
+    fn slide_rejects_a_negative_next_source_offset() {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        add_test_clip(&mut timeline, track, "previous", 0, 10, 100);
+        let middle = add_test_clip(&mut timeline, track, "middle", 10, 10, 200);
+        add_test_clip(&mut timeline, track, "next", 20, 10, 0);
+
+        assert!(matches!(
+            timeline.slide_clip(track, middle, -1),
+            Err(TimelineError::TrimOutOfSource { .. })
         ));
     }
 

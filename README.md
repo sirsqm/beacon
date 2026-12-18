@@ -32,9 +32,9 @@ colour, and a native codec stack remain roadmap work.
 
 - A Cargo workspace with explicit crate boundaries and a dependency-safe graph.
 - Frame-accurate time, typed identifiers, and validated timeline edits,
-  including split, trim, roll, ripple trim, move, duplicate, ripple delete,
-  source slip, single-clip copy/cut/paste, markers, in/out points, ripple range
-  deletion, and clip-edge snapping.
+  including split, trim, roll, ripple trim, slide, move, duplicate, ripple
+  delete, source slip, single-clip copy/cut/paste, markers, in/out points,
+  ripple range deletion, and clip-edge snapping.
 - Track controls for mute, solo, lock, and composite-order reordering.
 - Project documents with versioned JSON serialization, round-trip tests, and
   media paths that stay portable when media lives under the project directory.
@@ -42,15 +42,16 @@ colour, and a native codec stack remain roadmap work.
 - Source-relative effect keyframes with linear, hold, and ease interpolation, plus
   schema validation and timeline markers.
 - An MCP-ready tool catalog, JSON command bridge, and standalone `beacon-mcp`
-  stdio server with project open/save, undo/redo, command validation, and
-  read-only resources.
+  stdio server with project open/save, undo/redo, command validation, effect
+  discovery, and read-only resources.
 - Real media import through an FFmpeg sidecar: probing, metadata, thumbnails,
   waveform peaks, decoded preview frames, and background worker execution.
-- A real-time preview path with a monotonic playback clock, asynchronous CPU
-  compositor, multi-layer blending, opacity/brightness/saturation effects, and
-  frame dropping when rendering cannot keep up.
+- A real-time preview path with an audio-master playback clock (with a
+  wall-clock fallback), asynchronous CPU compositor, multi-layer blending,
+  opacity/brightness/saturation/transform effects, a histogram scope, and
+  peak/RMS meters. Frames are dropped when rendering cannot keep up.
 - Timeline audio mixing with track mute/solo, clip gain, and device output
-  through `cpal`.
+  through `cpal`, mixed at the device's native sample rate and channel count.
 - Background H.264/AAC MP4 export through FFmpeg with progress and cancellation.
 - Native open/save/import/export file dialogs.
 - A native desktop shell built with `eframe`/`egui` and `wgpu`:
@@ -58,10 +59,10 @@ colour, and a native codec stack remain roadmap work.
   preview at the playhead; clip renaming and project settings editing; effect
   controls with keyframe editing; marker rename and colour editing; and an
   interactive timeline with scrubbing, selection, previous/next clip navigation,
-  zoom-to-fit, dragging, splitting, trimming, roll edits, ripple trimming,
-  duplication, ripple deletion, source slipping, copy/cut/paste, markers, in/out
-  range selection, ripple range deletion, work-range playback with optional
-  looping, snapping, and track controls.
+  zoom-to-fit, dragging, splitting, trimming, roll edits, ripple trimming, slide
+  edits, duplication, ripple deletion, source slipping, copy/cut/paste, markers,
+  in/out range selection, ripple range deletion, work-range playback with
+  optional looping, snapping, and track controls.
 - Keyboard shortcuts for playback, navigation, editing, clipboard, markers, and
   range selection.
 - Formatting, linting, documentation, test, and cross-platform CI configuration.
@@ -90,12 +91,13 @@ finished production tool.
 - The FFmpeg sidecar decodes per frame and is not a low-latency streaming
   decoder. Long or high-resolution timelines may play below real time.
 - Audio is mixed once for the playback range before the device stream starts, so
-  very long ranges can pause briefly when playback begins.
+  very long ranges can pause briefly when playback begins. Playback uses the
+  audio device clock while a stream is active and the wall clock otherwise.
 - Export renders on a background thread but uses the same CPU compositor and
   per-frame sidecar decoding. It is correct, observable, and cancellable, not
   yet the fastest path.
-- Effects are limited to the built-in opacity, brightness, saturation, and
-  audio-gain definitions. Transitions and motion controls are not implemented.
+- Effects are limited to the built-in opacity, brightness, saturation,
+  transform, and audio-gain definitions. Transitions are not implemented yet.
 - The only tested export preset is H.264/AAC in MP4. The settings model already
   validates other container/codec combinations, but those paths need dedicated
   fixtures and regression tests.
@@ -138,10 +140,10 @@ on the UI, and the UI does not own editing state. Every editing mutation is a
 | `beacon-effects` | Effect definitions, parameter schemas, registry |
 | `beacon-media` | Media metadata, probing, thumbnails, scaled preview decode, audio range decode, waveforms, decoder traits, worker |
 | `beacon-audio` | Audio formats, buffers, gain, timeline mixer, media audio source |
-| `beacon-timeline` | Tracks, clips, overlap validation, trim/split/move/duplicate/ripple/slip operations |
+| `beacon-timeline` | Tracks, clips, overlap validation, trim/split/move/duplicate/ripple/slip/slide operations |
 | `beacon-project` | Project settings, document model, versioned JSON persistence |
-| `beacon-render` | Frame planning, preview quality, CPU compositor, frame source |
-| `beacon-playback` | Playback clock, asynchronous preview renderer, `cpal` audio output |
+| `beacon-render` | Frame planning, preview quality, CPU compositor, transforms, histogram, frame source |
+| `beacon-playback` | Audio-master playback clock, asynchronous preview renderer, `cpal` audio output, meters |
 | `beacon-export` | Export presets, validation, FFmpeg export runner, job lifecycle |
 | `beacon-command` | Serializable editing commands, results, undo/redo editor |
 | `beacon-ai` | MCP tool catalog, project snapshots, JSON command bridge |
@@ -192,7 +194,9 @@ range, or the full timeline when no work range is set, to an H.264/AAC MP4.
 With a clip selected, **R** rolls the shared edit point with the next adjacent
 clip using the playhead as the new boundary. **Shift+R** ripple-trims the
 selected clip's out point to the playhead and shifts later clips by the same
-delta. Both edits validate source availability and remain fully undoable.
+delta. The inspector's **Slide ◀** and **Slide ▶** buttons move a clip one frame
+between adjacent neighbours. All three edits validate source availability and
+remain fully undoable.
 
 ### Keyboard shortcuts
 
@@ -255,6 +259,7 @@ tool catalog and `beacon-mcp` serves it over the Model Context Protocol:
 
 - `beacon_get_project` — read-only project snapshot.
 - `beacon_list_commands` — discover supported editing commands.
+- `beacon_list_effects` — discover effect types, parameters, ranges, and defaults.
 - `beacon_execute_command` — apply one validated, undoable command.
 - `beacon_validate_command` — validate a command without changing the project.
 - `beacon_undo` / `beacon_redo` — navigate the editing history.
@@ -281,6 +286,7 @@ project open and save are session operations. See
 - [Architecture decision records](docs/adr/)
 - [Roadmap](docs/roadmap.md)
 - [ADR 0010: playback, compositing, audio, and export](docs/adr/0010-playback-render-export.md)
+- [ADR 0011: audio-master playback, motion, and scopes](docs/adr/0011-audio-master-motion-scopes.md)
 
 ## Contributing
 

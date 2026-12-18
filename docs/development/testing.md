@@ -15,20 +15,24 @@ Each crate contains focused unit tests next to the code:
   FFmpeg JSON parsing, and sidecar integration tests with generated fixtures.
 - `beacon-audio`: interleaved buffer validation, gain, offset mixing, timeline
   placement, mute/solo filtering, and `audio-gain` evaluation.
-- `beacon-timeline`: overlap rejection, move/split/trim, locks, validation.
+- `beacon-timeline`: overlap rejection, move/split/trim/roll/ripple/slip/slide,
+  locks, and validation.
 - `beacon-project`: JSON round trips, schema rejection, save/load, relative
   media path rewriting and resolution.
 - `beacon-render`: source-frame mapping, mute/disable filtering, preview scale,
-  layer blending, and opacity/brightness/saturation composition.
+  layer blending, opacity/brightness/saturation/transform composition, and
+  histogram scope counts.
 - `beacon-playback`: wall-clock advancement, work-range bounds, looping, clock
-  re-anchoring, and the single-slot preview worker. Device output is exercised
-  manually because CI has no audio device.
+  re-anchoring, audio-clock latency compensation and looping, meter snapshots,
+  and the single-slot preview worker. Device output is exercised manually
+  because CI has no audio device.
 - `beacon-export`: preset compatibility, job state transitions, frame-rate
   validation, cancellation, and FFmpeg export of generated video-only and
   video-plus-audio fixtures.
-- `beacon-command`: command serialization, undo/redo, atomic failures.
-- `beacon-ai`: catalog shape, snapshots, tool dispatch, invalid arguments,
-  project open/save tools.
+- `beacon-command`: command serialization, slide/slip/roll/ripple semantics,
+  undo/redo, and atomic failures.
+- `beacon-ai`: catalog shape, snapshots, tool dispatch, effect discovery,
+  invalid arguments, and project open/save tools.
 - `beacon-mcp`: JSON-RPC parsing, protocol negotiation, tool listing and calls,
   notifications, and project open/save over the server API.
 

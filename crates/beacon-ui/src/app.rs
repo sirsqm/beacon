@@ -21,9 +21,11 @@ use beacon_media::{
     FfmpegSidecar, MediaAsset, MediaBackend, MediaEvent, MediaJob, MediaKind, MediaWorker,
     WaveformPeaks,
 };
-use beacon_playback::{AudioOutput, PlaybackClock, RenderJob, RenderWorker, RenderedFrame};
+use beacon_playback::{
+    AudioLevels, AudioOutput, PlaybackClock, RenderJob, RenderWorker, RenderedFrame,
+};
 use beacon_project::{Project, ProjectSettings};
-use beacon_render::{MediaFrameSource, PreviewQuality, RenderRequest, plan_frame};
+use beacon_render::{MediaFrameSource, PreviewQuality, RenderRequest, RgbaHistogram, plan_frame};
 use beacon_timeline::{Clip, MarkerColor, TrackKind};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke,
@@ -76,6 +78,8 @@ pub(crate) struct BeaconApp {
     render_generation: u64,
     clock: PlaybackClock,
     audio_output: Option<AudioOutput>,
+    audio_levels: AudioLevels,
+    histogram: Option<RgbaHistogram>,
     export_rx: Option<Receiver<ExportEvent>>,
     export_cancel: Option<Arc<AtomicBool>>,
     export_progress: Option<f32>,
@@ -149,6 +153,8 @@ impl BeaconApp {
             render_generation: 0,
             clock: PlaybackClock::new(frame_rate),
             audio_output: None,
+            audio_levels: AudioLevels::default(),
+            histogram: None,
             export_rx: None,
             export_cancel: None,
             export_progress: None,
@@ -212,6 +218,7 @@ impl BeaconApp {
         self.pending_render = None;
         self.failed_render = None;
         self.rendered_frame = None;
+        self.histogram = None;
     }
 
     fn validate_selection(&mut self) {
@@ -409,6 +416,46 @@ impl BeaconApp {
         });
     }
 
+    fn can_slide_selected(&self) -> bool {
+        let Some(selection) = self.selected else {
+            return false;
+        };
+        let Some(track) = self.editor.project().timeline().track(selection.track_id) else {
+            return false;
+        };
+        let Some(index) = track
+            .clips()
+            .iter()
+            .position(|clip| clip.id() == selection.clip_id)
+        else {
+            return false;
+        };
+        let Some(clip) = track.clips().get(index) else {
+            return false;
+        };
+        let Some(previous) = index
+            .checked_sub(1)
+            .and_then(|index| track.clips().get(index))
+        else {
+            return false;
+        };
+        let Some(next) = track.clips().get(index + 1) else {
+            return false;
+        };
+        previous.range().end() == clip.range().start() && next.range().start() == clip.range().end()
+    }
+
+    fn slide_selected(&mut self, delta: i64) {
+        let Some(selection) = self.selected else {
+            return;
+        };
+        self.apply(Command::SlideClip {
+            track_id: selection.track_id,
+            clip_id: selection.clip_id,
+            delta,
+        });
+    }
+
     fn roll_with_next_target(&self) -> Option<(Selection, Selection)> {
         let selection = self.selected?;
         let track = self.editor.project().timeline().track(selection.track_id)?;
@@ -581,6 +628,7 @@ impl BeaconApp {
     fn stop_playback(&mut self) {
         self.clock.stop(Instant::now());
         self.playing = false;
+        self.audio_levels = AudioLevels::default();
         if let Some(mut audio) = self.audio_output.take() {
             audio.stop();
         }
@@ -627,6 +675,7 @@ impl BeaconApp {
         match rendered.result {
             Ok(frame) => {
                 let resolution = frame.resolution();
+                self.histogram = Some(RgbaHistogram::from_rgba(frame.rgba()));
                 let image = egui::ColorImage::from_rgba_unmultiplied(
                     [resolution.width() as usize, resolution.height() as usize],
                     frame.rgba(),
@@ -1197,10 +1246,20 @@ impl BeaconApp {
             return;
         }
         let now = Instant::now();
-        let position = self.clock.position(now);
+        let position = match &self.audio_output {
+            Some(audio) => {
+                self.audio_levels = audio.levels();
+                audio.position(now)
+            },
+            None => {
+                self.audio_levels = AudioLevels::default();
+                self.clock.position(now)
+            },
+        };
         self.playhead = position.frame;
         if !position.playing {
             self.playing = false;
+            self.audio_levels = AudioLevels::default();
             if let Some(mut audio) = self.audio_output.take() {
                 audio.stop();
             }
@@ -2302,6 +2361,26 @@ impl BeaconApp {
             FontId::proportional(12.0),
             TEXT_DIM,
         );
+        if !plan.video_layers.is_empty()
+            && let Some(histogram) = &self.histogram
+        {
+            paint_histogram(
+                &painter,
+                Rect::from_min_size(
+                    video_rect.right_top() + vec2(-194.0, 10.0),
+                    vec2(184.0, 82.0),
+                ),
+                histogram,
+            );
+        }
+        paint_audio_meter(
+            &painter,
+            Rect::from_min_size(
+                video_rect.left_bottom() + vec2(10.0, -58.0),
+                vec2(184.0, 48.0),
+            ),
+            self.audio_levels,
+        );
     }
 
     fn timeline_panel(&mut self, ui: &mut egui::Ui) {
@@ -2378,6 +2457,21 @@ impl BeaconApp {
                 .clicked()
             {
                 self.roll_with_next();
+            }
+            let can_slide = self.can_slide_selected();
+            if ui
+                .add_enabled(can_slide, egui::Button::new("Slide ◀"))
+                .on_hover_text("Move the clip one frame earlier between its neighbours")
+                .clicked()
+            {
+                self.slide_selected(-1);
+            }
+            if ui
+                .add_enabled(can_slide, egui::Button::new("Slide ▶"))
+                .on_hover_text("Move the clip one frame later between its neighbours")
+                .clicked()
+            {
+                self.slide_selected(1);
             }
             let can_ripple_trim = self.can_ripple_trim_selected();
             if ui
@@ -2558,6 +2652,88 @@ impl BeaconApp {
                 );
             });
         });
+    }
+}
+
+fn paint_histogram(painter: &egui::Painter, rect: Rect, histogram: &RgbaHistogram) {
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(4),
+        Color32::from_rgba_unmultiplied(8, 10, 14, 190),
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0, GRID),
+        StrokeKind::Inside,
+    );
+    let maximum = histogram.max().max(1) as f32;
+    for (bins, color) in [
+        (&histogram.red, Color32::from_rgb(255, 96, 96)),
+        (&histogram.green, Color32::from_rgb(96, 220, 128)),
+        (&histogram.blue, Color32::from_rgb(96, 150, 255)),
+    ] {
+        let points = bins
+            .iter()
+            .enumerate()
+            .map(|(index, count)| {
+                let x = rect.left() + rect.width() * (index as f32 / 255.0);
+                let y = rect.bottom() - rect.height() * (*count as f32 / maximum);
+                egui::pos2(x, y)
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, Stroke::new(1.0, color)));
+    }
+}
+
+fn paint_audio_meter(painter: &egui::Painter, rect: Rect, levels: AudioLevels) {
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(4),
+        Color32::from_rgba_unmultiplied(8, 10, 14, 190),
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0, GRID),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.left_top() + vec2(8.0, 6.0),
+        Align2::LEFT_TOP,
+        "AUDIO",
+        FontId::monospace(9.0),
+        TEXT_DIM,
+    );
+    for (index, (label, level)) in [("PEAK", levels.peak), ("RMS", levels.rms)]
+        .into_iter()
+        .enumerate()
+    {
+        let y = rect.top() + 18.0 + index as f32 * 13.0;
+        painter.text(
+            egui::pos2(rect.left() + 8.0, y),
+            Align2::LEFT_TOP,
+            label,
+            FontId::monospace(8.0),
+            TEXT_DIM,
+        );
+        let bar = Rect::from_min_size(
+            egui::pos2(rect.left() + 42.0, y + 1.0),
+            vec2(rect.width() - 52.0, 7.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(2), Color32::from_rgb(24, 29, 37));
+        let filled = Rect::from_min_size(
+            bar.min,
+            vec2(bar.width() * level.clamp(0.0, 1.0), bar.height()),
+        );
+        let color = if level > 0.95 {
+            Color32::from_rgb(240, 100, 100)
+        } else if level > 0.75 {
+            Color32::from_rgb(240, 200, 100)
+        } else {
+            ACCENT
+        };
+        painter.rect_filled(filled, CornerRadius::same(2), color);
     }
 }
 
@@ -2798,6 +2974,23 @@ mod tests {
             .expect("track")
             .clips()[1]
             .id();
+        app.apply(Command::AddClip {
+            track_id,
+            asset_id,
+            name: "tail".to_owned(),
+            start: Frame::new(100),
+            duration: Frame::new(50),
+            source_start: Frame::new(100),
+        });
+        let tail = app
+            .editor
+            .project()
+            .timeline()
+            .tracks()
+            .last()
+            .expect("track")
+            .clips()[2]
+            .id();
 
         app.selected = Some(Selection {
             track_id,
@@ -2827,6 +3020,31 @@ mod tests {
                 .expect("right")
                 .range(),
             TimeRange::new(Frame::new(40), Frame::new(40))
+        );
+
+        app.selected = Some(Selection {
+            track_id,
+            clip_id: right,
+        });
+        assert!(app.can_slide_selected());
+        app.slide_selected(1);
+        assert_eq!(
+            app.editor
+                .project()
+                .timeline()
+                .clip(track_id, right)
+                .expect("right")
+                .range(),
+            TimeRange::new(Frame::new(41), Frame::new(40))
+        );
+        assert_eq!(
+            app.editor
+                .project()
+                .timeline()
+                .clip(track_id, tail)
+                .expect("tail")
+                .range(),
+            TimeRange::new(Frame::new(81), Frame::new(49))
         );
     }
 

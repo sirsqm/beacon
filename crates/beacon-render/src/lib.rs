@@ -19,6 +19,66 @@ use beacon_timeline::TrackKind;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Per-channel histogram of an RGBA frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RgbaHistogram {
+    /// Red channel counts.
+    pub red: [u32; 256],
+    /// Green channel counts.
+    pub green: [u32; 256],
+    /// Blue channel counts.
+    pub blue: [u32; 256],
+    /// Rec. 709 luma counts.
+    pub luma: [u32; 256],
+}
+
+impl Default for RgbaHistogram {
+    fn default() -> Self {
+        Self {
+            red: [0; 256],
+            green: [0; 256],
+            blue: [0; 256],
+            luma: [0; 256],
+        }
+    }
+}
+
+impl RgbaHistogram {
+    /// Builds a histogram from an RGBA byte buffer.
+    #[must_use]
+    pub fn from_rgba(rgba: &[u8]) -> Self {
+        let mut histogram = Self::default();
+        for pixel in rgba.as_chunks::<4>().0 {
+            let red = pixel[0] as usize;
+            let green = pixel[1] as usize;
+            let blue = pixel[2] as usize;
+            let luma = (0.2126 * f32::from(pixel[0])
+                + 0.7152 * f32::from(pixel[1])
+                + 0.0722 * f32::from(pixel[2]))
+            .clamp(0.0, 255.0)
+            .round() as usize;
+            histogram.red[red] += 1;
+            histogram.green[green] += 1;
+            histogram.blue[blue] += 1;
+            histogram.luma[luma] += 1;
+        }
+        histogram
+    }
+
+    /// Returns the largest bucket count across every channel.
+    #[must_use]
+    pub fn max(&self) -> u32 {
+        self.red
+            .iter()
+            .chain(self.green.iter())
+            .chain(self.blue.iter())
+            .chain(self.luma.iter())
+            .copied()
+            .max()
+            .unwrap_or(0)
+    }
+}
+
 /// Preview quality, expressed as a scale of the project resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -327,68 +387,190 @@ where
                     expected_height: request.output.height(),
                 });
             }
-            blend_layer(&mut output, frame.rgba(), layer, layer.source_frame);
+            blend_layer(
+                &mut output,
+                frame.rgba(),
+                width,
+                height,
+                layer,
+                layer.source_frame,
+            );
         }
 
         DecodedFrame::new(request.frame, request.output, output).map_err(RenderError::Output)
     }
 }
 
-fn blend_layer(output: &mut [u8], source: &[u8], layer: &VideoLayer, source_frame: Frame) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Transform {
+    x: f32,
+    y: f32,
+    scale: f32,
+    rotation: f32,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            scale: 1.0,
+            rotation: 0.0,
+        }
+    }
+}
+
+impl Transform {
+    fn is_identity(self) -> bool {
+        self.x == 0.0 && self.y == 0.0 && self.scale == 1.0 && self.rotation == 0.0
+    }
+}
+
+fn effect_float(effect: &EffectInstance, key: &str, frame: Frame, default: f32) -> f32 {
+    effect
+        .value_at(key, frame)
+        .and_then(|value| match value {
+            ParameterValue::Float(value) => Some(value as f32),
+            _ => None,
+        })
+        .unwrap_or(default)
+}
+
+fn blend_layer(
+    output: &mut [u8],
+    source: &[u8],
+    width: usize,
+    height: usize,
+    layer: &VideoLayer,
+    source_frame: Frame,
+) {
     let mut opacity = 1.0_f32;
     let mut brightness = 0.0_f32;
     let mut saturation = 1.0_f32;
+    let mut transform = Transform::default();
     for effect in &layer.effects {
         if !effect.enabled() {
             continue;
         }
-        let amount = effect
-            .value_at("amount", source_frame)
-            .and_then(|value| match value {
-                ParameterValue::Float(value) => Some(value as f32),
-                _ => None,
-            });
         match effect.effect_type().as_str() {
-            "opacity" => opacity *= amount.unwrap_or(1.0).clamp(0.0, 1.0),
-            "brightness" => brightness += amount.unwrap_or(0.0).clamp(-1.0, 1.0),
-            "saturation" => saturation *= amount.unwrap_or(1.0).clamp(0.0, 2.0),
+            "opacity" => {
+                opacity *= effect_float(effect, "amount", source_frame, 1.0).clamp(0.0, 1.0);
+            },
+            "brightness" => {
+                brightness += effect_float(effect, "amount", source_frame, 0.0).clamp(-1.0, 1.0);
+            },
+            "saturation" => {
+                saturation *= effect_float(effect, "amount", source_frame, 1.0).clamp(0.0, 2.0);
+            },
+            "transform" => {
+                transform = Transform {
+                    x: effect_float(effect, "x", source_frame, 0.0).clamp(-1.0, 1.0),
+                    y: effect_float(effect, "y", source_frame, 0.0).clamp(-1.0, 1.0),
+                    scale: effect_float(effect, "scale", source_frame, 1.0).clamp(0.1, 4.0),
+                    rotation: effect_float(effect, "rotation", source_frame, 0.0)
+                        .clamp(-180.0, 180.0),
+                };
+            },
             _ => {},
         }
     }
 
     let (destination_pixels, _) = output.as_chunks_mut::<4>();
-    let (source_pixels, _) = source.as_chunks::<4>();
-    for (destination, source_pixel) in destination_pixels.iter_mut().zip(source_pixels) {
-        let mut red = f32::from(source_pixel[0]);
-        let mut green = f32::from(source_pixel[1]);
-        let mut blue = f32::from(source_pixel[2]);
-        if brightness != 0.0 {
-            red += brightness * 255.0;
-            green += brightness * 255.0;
-            blue += brightness * 255.0;
+    if transform.is_identity() {
+        let (source_pixels, _) = source.as_chunks::<4>();
+        for (destination, source_pixel) in destination_pixels.iter_mut().zip(source_pixels) {
+            blend_pixel(destination, *source_pixel, opacity, brightness, saturation);
         }
-        if saturation != 1.0 {
-            let luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-            red = luma + (red - luma) * saturation;
-            green = luma + (green - luma) * saturation;
-            blue = luma + (blue - luma) * saturation;
-        }
-        let alpha = f32::from(source_pixel[3]) / 255.0 * opacity;
-        if alpha <= 0.0 {
-            continue;
-        }
-        let inverse = 1.0 - alpha;
-        destination[0] = (red * alpha + f32::from(destination[0]) * inverse)
-            .clamp(0.0, 255.0)
-            .round() as u8;
-        destination[1] = (green * alpha + f32::from(destination[1]) * inverse)
-            .clamp(0.0, 255.0)
-            .round() as u8;
-        destination[2] = (blue * alpha + f32::from(destination[2]) * inverse)
-            .clamp(0.0, 255.0)
-            .round() as u8;
-        destination[3] = 255;
+        return;
     }
+
+    let centre_x = width as f32 / 2.0;
+    let centre_y = height as f32 / 2.0;
+    let translation_x = transform.x * width as f32;
+    let translation_y = transform.y * height as f32;
+    let radians = transform.rotation.to_radians();
+    let (sin, cos) = radians.sin_cos();
+    for y in 0..height {
+        for x in 0..width {
+            let dx = (x as f32 + 0.5 - centre_x - translation_x) / transform.scale;
+            let dy = (y as f32 + 0.5 - centre_y - translation_y) / transform.scale;
+            let sample_x = centre_x + dx * cos + dy * sin;
+            let sample_y = centre_y - dx * sin + dy * cos;
+            let Some(source_pixel) = sample_bilinear(source, width, height, sample_x, sample_y)
+            else {
+                continue;
+            };
+            blend_pixel(
+                &mut destination_pixels[y * width + x],
+                source_pixel,
+                opacity,
+                brightness,
+                saturation,
+            );
+        }
+    }
+}
+
+fn blend_pixel(
+    destination: &mut [u8; 4],
+    source: [u8; 4],
+    opacity: f32,
+    brightness: f32,
+    saturation: f32,
+) {
+    let mut red = f32::from(source[0]);
+    let mut green = f32::from(source[1]);
+    let mut blue = f32::from(source[2]);
+    if brightness != 0.0 {
+        red += brightness * 255.0;
+        green += brightness * 255.0;
+        blue += brightness * 255.0;
+    }
+    if saturation != 1.0 {
+        let luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+        red = luma + (red - luma) * saturation;
+        green = luma + (green - luma) * saturation;
+        blue = luma + (blue - luma) * saturation;
+    }
+    let alpha = f32::from(source[3]) / 255.0 * opacity;
+    if alpha <= 0.0 {
+        return;
+    }
+    let inverse = 1.0 - alpha;
+    destination[0] = (red * alpha + f32::from(destination[0]) * inverse)
+        .clamp(0.0, 255.0)
+        .round() as u8;
+    destination[1] = (green * alpha + f32::from(destination[1]) * inverse)
+        .clamp(0.0, 255.0)
+        .round() as u8;
+    destination[2] = (blue * alpha + f32::from(destination[2]) * inverse)
+        .clamp(0.0, 255.0)
+        .round() as u8;
+    destination[3] = 255;
+}
+
+fn sample_bilinear(source: &[u8], width: usize, height: usize, x: f32, y: f32) -> Option<[u8; 4]> {
+    if x < 0.0 || y < 0.0 || x > (width - 1) as f32 || y > (height - 1) as f32 {
+        return None;
+    }
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let x1 = (x0 + 1).min(width - 1);
+    let y1 = (y0 + 1).min(height - 1);
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let top_left = &source[(y0 * width + x0) * 4..(y0 * width + x0) * 4 + 4];
+    let top_right = &source[(y0 * width + x1) * 4..(y0 * width + x1) * 4 + 4];
+    let bottom_left = &source[(y1 * width + x0) * 4..(y1 * width + x0) * 4 + 4];
+    let bottom_right = &source[(y1 * width + x1) * 4..(y1 * width + x1) * 4 + 4];
+    let mut output = [0_u8; 4];
+    for channel in 0..4 {
+        let top = f32::from(top_left[channel]) * (1.0 - fx) + f32::from(top_right[channel]) * fx;
+        let bottom =
+            f32::from(bottom_left[channel]) * (1.0 - fx) + f32::from(bottom_right[channel]) * fx;
+        output[channel] = (top * (1.0 - fy) + bottom * fy).clamp(0.0, 255.0).round() as u8;
+    }
+    Some(output)
 }
 
 /// A backend capable of rendering a [`RenderPlan`].
@@ -590,11 +772,54 @@ mod tests {
     }
 
     #[test]
+    fn compositor_applies_transform_scale() {
+        let bottom = AssetId::new();
+        let top = AssetId::new();
+        let source = solid_source(&[(bottom, [0, 0, 0, 255]), (top, [255, 0, 0, 255])]);
+        let mut compositor = CpuCompositor::new(source);
+        let output = Resolution::new(4, 4).expect("resolution");
+        let request = RenderRequest {
+            frame: Frame::ZERO,
+            output,
+            quality: PreviewQuality::Full,
+            frame_rate: FrameRate::fps_30(),
+        };
+        let mut transform = EffectInstance::from_definition(
+            &beacon_effects::builtin_effects()
+                .into_iter()
+                .find(|effect| effect.id.as_str() == "transform")
+                .expect("transform"),
+        );
+        transform.set_parameter("scale", ParameterValue::Float(0.5));
+        let plan = RenderPlan {
+            frame: Frame::ZERO,
+            video_layers: vec![layer(bottom, Vec::new()), layer(top, vec![transform])],
+            audio_layers: Vec::new(),
+        };
+        let frame = compositor.render(&request, &plan).expect("render");
+        assert_eq!(&frame.rgba()[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&frame.rgba()[20..24], &[255, 0, 0, 255]);
+    }
+
+    #[test]
     fn audio_tracks_produce_audio_layers() {
         let (project, _, _) = project_with_clip(TrackKind::Audio);
         let plan = plan_frame(&project, Frame::new(10));
         assert_eq!(plan.audio_layers.len(), 1);
         assert!(plan.video_layers.is_empty());
+    }
+
+    #[test]
+    fn histogram_counts_channels_and_luma() {
+        let histogram = RgbaHistogram::from_rgba(&[
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ]);
+        assert_eq!(histogram.red[255], 2);
+        assert_eq!(histogram.red[0], 2);
+        assert_eq!(histogram.green[255], 2);
+        assert_eq!(histogram.blue[255], 2);
+        assert_eq!(histogram.max(), 2);
+        assert_eq!(histogram.luma.iter().sum::<u32>(), 4);
     }
 
     #[test]

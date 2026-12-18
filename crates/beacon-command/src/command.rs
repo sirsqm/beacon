@@ -188,6 +188,15 @@ pub enum Command {
         /// Signed source-frame offset.
         delta: i64,
     },
+    /// Slides a clip between its neighbours, moving their shared edit points.
+    SlideClip {
+        /// Track containing the clip.
+        track_id: TrackId,
+        /// Clip to slide.
+        clip_id: ClipId,
+        /// Signed timeline-frame offset.
+        delta: i64,
+    },
     /// Moves a clip on its current track.
     MoveClip {
         /// Track containing the clip.
@@ -427,6 +436,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "ripple_delete_clip",
     "duplicate_clip",
     "slip_clip",
+    "slide_clip",
     "move_clip",
     "move_clip_to_track",
     "split_clip",
@@ -475,6 +485,7 @@ impl Command {
             Self::RippleDeleteClip { .. } => "ripple_delete_clip",
             Self::DuplicateClip { .. } => "duplicate_clip",
             Self::SlipClip { .. } => "slip_clip",
+            Self::SlideClip { .. } => "slide_clip",
             Self::MoveClip { .. } => "move_clip",
             Self::MoveClipToTrack { .. } => "move_clip_to_track",
             Self::SplitClip { .. } => "split_clip",
@@ -528,6 +539,9 @@ impl Command {
             Self::DuplicateClip { .. } => "Duplicate a clip at a new timeline start frame.",
             Self::SlipClip { .. } => {
                 "Shift a clip's source offset without changing its timeline position."
+            },
+            Self::SlideClip { .. } => {
+                "Slide a clip between its neighbours while preserving their continuity."
             },
             Self::MoveClip { .. } => "Move a clip to a new start frame on its track.",
             Self::MoveClipToTrack { .. } => "Move a clip to another track.",
@@ -811,6 +825,97 @@ impl Command {
                     "Slipped clip source to frame {}",
                     new_source_start.get()
                 )))
+            },
+            Self::SlideClip {
+                track_id,
+                clip_id,
+                delta,
+            } => {
+                let timeline = project.timeline();
+                let track = timeline
+                    .track(*track_id)
+                    .ok_or(TimelineError::TrackNotFound(*track_id))?;
+                let index = track
+                    .clips()
+                    .iter()
+                    .position(|clip| clip.id() == *clip_id)
+                    .ok_or(TimelineError::ClipNotFound(*clip_id))?;
+                let (Some(previous), Some(next)) = (
+                    index
+                        .checked_sub(1)
+                        .and_then(|index| track.clips().get(index)),
+                    track.clips().get(index + 1),
+                ) else {
+                    return Err(TimelineError::SlideNeedsNeighbors(*clip_id).into());
+                };
+                let clip = track
+                    .clip(*clip_id)
+                    .ok_or(TimelineError::ClipNotFound(*clip_id))?;
+                if previous.range().end() != clip.range().start()
+                    || next.range().start() != clip.range().end()
+                {
+                    return Err(TimelineError::SlideNeedsNeighbors(*clip_id).into());
+                }
+                let delta_frames = i128::from(*delta);
+                let new_clip_start = i128::from(clip.range().start().get()) + delta_frames;
+                let new_previous_end = i128::from(previous.range().end().get()) + delta_frames;
+                let new_next_start = i128::from(next.range().start().get()) + delta_frames;
+                let new_next_source = i128::from(next.source_start().get()) + delta_frames;
+                if new_clip_start < 0
+                    || new_previous_end <= i128::from(previous.range().start().get())
+                    || new_next_start >= i128::from(next.range().end().get())
+                {
+                    return Err(TimelineError::EmptyClip.into());
+                }
+                if new_next_source < 0 {
+                    let shortfall = u64::try_from(-new_next_source).unwrap_or(u64::MAX);
+                    return Err(CommandError::SourceRangeUnderflow {
+                        shortfall: Frame::new(shortfall),
+                    });
+                }
+                let new_previous_end =
+                    Frame::new(u64::try_from(new_previous_end).map_err(|_| {
+                        CommandError::Invalid("slide exceeds the frame range".to_owned())
+                    })?);
+                let new_next_start = Frame::new(u64::try_from(new_next_start).map_err(|_| {
+                    CommandError::Invalid("slide exceeds the frame range".to_owned())
+                })?);
+                let new_next_source = Frame::new(u64::try_from(new_next_source).map_err(|_| {
+                    CommandError::Invalid("slide exceeds the frame range".to_owned())
+                })?);
+                let previous_source_end = previous
+                    .source_start()
+                    .saturating_add(new_previous_end.saturating_sub(previous.range().start()));
+                let previous_asset = project
+                    .media()
+                    .get(previous.asset_id())
+                    .ok_or(CommandError::AssetNotFound(previous.asset_id()))?;
+                if let Some(available) = previous_asset.duration()
+                    && previous_source_end > available
+                {
+                    return Err(CommandError::SourceRangeExceeded {
+                        requested: previous_source_end,
+                        available,
+                    });
+                }
+                let next_duration = next.range().end().saturating_sub(new_next_start);
+                let next_source_end = new_next_source.saturating_add(next_duration);
+                let next_asset = project
+                    .media()
+                    .get(next.asset_id())
+                    .ok_or(CommandError::AssetNotFound(next.asset_id()))?;
+                if let Some(available) = next_asset.duration()
+                    && next_source_end > available
+                {
+                    return Err(CommandError::SourceRangeExceeded {
+                        requested: next_source_end,
+                        available,
+                    });
+                }
+                project
+                    .timeline_mut()
+                    .slide_clip(*track_id, *clip_id, *delta)?;
+                Ok(CommandResult::new(format!("Slid clip by {delta} frame(s)")))
             },
             Self::MoveClip {
                 track_id,
@@ -1322,6 +1427,16 @@ mod tests {
         assert!(json.contains("\"command\":\"ripple_trim_clip\""));
         let decoded: Command = serde_json::from_str(&json).expect("deserialize trim");
         assert_eq!(trim, decoded);
+
+        let slide = Command::SlideClip {
+            track_id: TrackId::new(),
+            clip_id: ClipId::new(),
+            delta: -3,
+        };
+        let json = serde_json::to_string(&slide).expect("serialize slide");
+        assert!(json.contains("\"command\":\"slide_clip\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize slide");
+        assert_eq!(slide, decoded);
     }
 
     #[test]

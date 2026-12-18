@@ -33,12 +33,13 @@ editing. Project open and save are session operations, not editing commands.
 
 ## Tool catalog
 
-`beacon_ai::tool_catalog()` returns eight tools:
+`beacon_ai::tool_catalog()` returns nine tools:
 
 | Tool | Purpose |
 | --- | --- |
 | `beacon_get_project` | Read-only snapshot of settings, tracks, clips, effects, media |
 | `beacon_list_commands` | Discover supported command names |
+| `beacon_list_effects` | Discover built-in effect types, parameter ranges, and defaults |
 | `beacon_execute_command` | Apply one validated, undoable command |
 | `beacon_validate_command` | Validate a command without mutating the project or history |
 | `beacon_undo` | Undo the most recent command |

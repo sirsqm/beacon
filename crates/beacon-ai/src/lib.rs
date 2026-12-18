@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 use beacon_command::{COMMAND_NAMES, Command, CommandError, Editor};
+use beacon_effects::EffectRegistry;
 use beacon_project::{Project, ProjectError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -135,6 +136,16 @@ pub fn tool_catalog() -> Vec<ToolDescriptor> {
         ToolDescriptor {
             name: "beacon_list_commands".to_owned(),
             description: "List every structured editing command supported by Beacon.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "beacon_list_effects".to_owned(),
+            description: "List effect types with their parameter definitions, ranges, and defaults."
+                .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {},
@@ -272,6 +283,16 @@ pub fn execute_tool(
                 .collect::<Vec<_>>();
             Ok(ToolResponse::text(serde_json::to_string_pretty(
                 &json!({ "commands": commands }),
+            )?))
+        },
+        "beacon_list_effects" => {
+            let registry = EffectRegistry::with_builtins();
+            let effects = registry
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ToolResponse::text(serde_json::to_string_pretty(
+                &json!({ "effects": effects }),
             )?))
         },
         "beacon_execute_command" => {
@@ -489,6 +510,7 @@ mod tests {
             vec![
                 "beacon_get_project",
                 "beacon_list_commands",
+                "beacon_list_effects",
                 "beacon_execute_command",
                 "beacon_validate_command",
                 "beacon_undo",
@@ -508,6 +530,16 @@ mod tests {
                 .len(),
             COMMAND_NAMES.len()
         );
+    }
+
+    #[test]
+    fn list_effects_returns_builtin_definitions() {
+        let (mut editor, _) = editor();
+        let response =
+            execute_tool(&mut editor, "beacon_list_effects", &json!({})).expect("list effects");
+        assert!(!response.is_error);
+        assert!(response.content[0].text.contains("\"opacity\""));
+        assert!(response.content[0].text.contains("\"transform\""));
     }
 
     #[test]

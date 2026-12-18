@@ -416,6 +416,11 @@ mod tests {
                 .iter()
                 .any(|tool| tool["name"] == "beacon_validate_command")
         );
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool["name"] == "beacon_list_effects")
+        );
     }
 
     #[test]

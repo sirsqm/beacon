@@ -745,6 +745,17 @@ pub fn builtin_effects() -> Vec<EffectDefinition> {
             description: "Applies gain to an audio clip.".to_owned(),
             parameters: vec![float_parameter("decibels", "Decibels", -60.0, 12.0, 0.0)],
         },
+        EffectDefinition {
+            id: EffectTypeId::new("transform").expect("valid built-in id"),
+            name: "Transform".to_owned(),
+            description: "Moves, scales, and rotates a visual layer around its centre.".to_owned(),
+            parameters: vec![
+                float_parameter("x", "X", -1.0, 1.0, 0.0),
+                float_parameter("y", "Y", -1.0, 1.0, 0.0),
+                float_parameter("scale", "Scale", 0.1, 4.0, 1.0),
+                float_parameter("rotation", "Rotation", -180.0, 180.0, 0.0),
+            ],
+        },
     ]
 }
 
@@ -755,7 +766,7 @@ mod tests {
     #[test]
     fn builtins_are_valid_and_unique() {
         let registry = EffectRegistry::with_builtins();
-        assert_eq!(registry.len(), 4);
+        assert_eq!(registry.len(), 5);
         assert!(!registry.is_empty());
         for definition in registry.iter() {
             definition.validate().expect("valid built-in");

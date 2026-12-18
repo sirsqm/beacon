@@ -9,8 +9,8 @@ responsibility, and declares its dependencies explicitly.
 2. Domain crates never depend on `beacon-ui` or `beacon-app`.
 3. `beacon-command` may depend on domain crates; domain crates never depend on
    `beacon-command`.
-4. `beacon-ai` depends on `beacon-command` and exposes serialization and tool
-   dispatch without depending on a UI.
+4. `beacon-ai` depends on `beacon-command` and `beacon-effects` and exposes
+   serialization and tool dispatch without depending on a UI.
 5. `beacon-mcp` depends on `beacon-ai`, `beacon-command`, and `beacon-project`;
    it never depends on `beacon-ui` or `beacon-app`.
 6. `beacon-playback` depends on render, audio, media, project, and core. It is
@@ -31,7 +31,7 @@ Foundation: typed IDs, `Frame`, `FrameRate`, `TimeRange`, `Resolution`,
 
 Effect metadata and parameter schemas. `EffectDefinition` describes an effect
 type; `EffectInstance` is a configured node. `EffectRegistry` ships built-in
-definitions (`opacity`, `brightness`, `saturation`, `audio-gain`). Instances
+definitions (`opacity`, `brightness`, `saturation`, `transform`, `audio-gain`). Instances
 store source-relative `Keyframe` tracks and evaluate them with linear, hold, or
 ease interpolation. Pixel and sample processing belong to render/audio backends.
 
@@ -69,16 +69,18 @@ file.
 `RenderPlan`, `VideoLayer`, `AudioLayer`, `RenderRequest`, `PreviewQuality`, the
 `FrameRenderer` trait, `FrameSource`, `MediaFrameSource`, and `CpuCompositor`.
 `plan_frame` is pure and testable. `CpuCompositor` applies opacity, brightness,
-and saturation and blends RGBA layers bottom to top; it is the reference path
-for preview and export.
+saturation, and affine transforms, then blends RGBA layers bottom to top; it is
+the reference path for preview and export. `RgbaHistogram` derives preview
+scope data from a composited frame without touching project state.
 
 ### `beacon-playback`
 
-`PlaybackClock` (monotonic wall-clock playback with work-range looping),
-`RenderWorker` (one background compositor thread with a single-slot queue), and
-`AudioOutput` (pre-mixed `cpal` stream fed through a lock-free `rtrb` ring
-buffer). The crate keeps real-time policy out of the UI and out of the domain
-model.
+`PlaybackClock` (wall-clock fallback with work-range looping), `RenderWorker`
+(one background compositor thread with a single-slot queue), and `AudioOutput`
+(pre-mixed `cpal` stream fed through a lock-free `rtrb` ring buffer). When audio
+is active, `AudioClock` derives the playhead from device callbacks and
+latency; `AudioOutput::levels` exposes peak/RMS metering. The crate keeps
+real-time policy out of the UI and out of the domain model.
 
 ### `beacon-export`
 
@@ -92,7 +94,7 @@ settings are modelled and validated but require dedicated regression fixtures.
 
 `Command` enum, `CommandResult`, `CommandError`, and `Editor` with snapshot-based
 undo/redo. Timeline operations include split, trim, roll, ripple trim, move,
-duplicate, insert/copy, ripple delete, source slip, track mute/solo/lock,
+duplicate, insert/copy, ripple delete, source slip, slide, track mute/solo/lock,
 track reordering, marker management, in/out work-range selection, and ripple
 range deletion. Effect parameter keyframes are edited through the same command
 path. This is the only supported editing mutation path.
@@ -101,7 +103,8 @@ path. This is the only supported editing mutation path.
 
 MCP protocol constants, `ToolDescriptor`, `ToolResponse`, `tool_catalog`,
 `server_manifest`, `project_snapshot`, and `execute_tool`. It translates JSON
-tool calls into commands and exposes validation and undo/redo tools.
+tool calls into commands, exposes effect discovery, and exposes validation and
+undo/redo tools.
 
 ### `beacon-mcp`
 
@@ -113,8 +116,9 @@ and executes tool calls. It has no UI, network listener, or shell access.
 
 Native desktop shell built on `eframe`/`egui`. Panels: toolbar, media bin,
 preview, inspector, timeline, status bar. The preview submits `RenderPlan`s to
-the playback render worker and displays the latest composite. The timeline is
-painted directly and dispatches `TimelineAction`s back to the app. The media bin
+the playback render worker, displays the latest composite, and overlays a
+histogram and peak/RMS audio meter. The timeline is painted directly and
+dispatches `TimelineAction`s back to the app. The media bin
 manages track state and unused-asset removal. The inspector edits clip names,
 project settings, and effect keyframes at the playhead. Playback can loop within
 the work range, starts audio when the timeline has audio clips, and stops when

@@ -72,6 +72,9 @@ pub enum TimelineError {
         /// Right clip.
         right: ClipId,
     },
+    /// A slide edit requires an adjacent clip on both sides.
+    #[error("clip {0} needs adjacent clips on both sides for a slide edit")]
+    SlideNeedsNeighbors(ClipId),
     /// A roll edit point must lie strictly inside the adjacent pair.
     #[error("roll point {at} must lie inside {start}..{end}")]
     InvalidRoll {

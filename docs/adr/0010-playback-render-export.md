@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-13
+- Revised by: [ADR 0011](0011-audio-master-motion-scopes.md) (audio-master playback and device-format mixing)
 
 ## Context
 
@@ -73,8 +74,9 @@ Negative:
 - Audio is pre-mixed for the selected range; starting playback on a very long
   range can pause briefly.
 - The export path is CPU-bound and not yet the fastest encoder path.
-- The device sample rate is assumed to match the project sample rate. A
-  resampling stage is required before claiming broad device support.
+- The device sample rate is assumed to match the project sample rate. This was
+  revised by ADR 0011, which mixes at the device format and lets the media
+  backend convert source audio during decode.
 
 ## Alternatives considered
 

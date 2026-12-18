@@ -47,6 +47,7 @@ The catalog comes from `beacon_ai::tool_catalog()`:
 | --- | --- |
 | `beacon_get_project` | Read-only snapshot of settings, tracks, clips, effects, and media |
 | `beacon_list_commands` | Discover every supported structured editing command |
+| `beacon_list_effects` | Discover built-in effect types, parameter ranges, and defaults |
 | `beacon_execute_command` | Apply one validated, undoable command |
 | `beacon_validate_command` | Validate a command without mutating the project or history |
 | `beacon_undo` | Undo the most recent command |

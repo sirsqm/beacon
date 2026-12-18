@@ -691,6 +691,68 @@ mod tests {
     }
 
     #[test]
+    fn slide_command_moves_neighbours_and_undoes() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let mut clip_ids = Vec::new();
+        for (name, start, source_start) in [("first", 0, 0), ("middle", 50, 50), ("last", 100, 100)]
+        {
+            let result = editor
+                .execute(&Command::AddClip {
+                    track_id: video_track,
+                    asset_id,
+                    name: name.to_owned(),
+                    start: Frame::new(start),
+                    duration: Frame::new(50),
+                    source_start: Frame::new(source_start),
+                })
+                .expect("add clip");
+            let EntityRef::Clip(clip_id) = result.created[0] else {
+                panic!("expected clip");
+            };
+            clip_ids.push(clip_id);
+        }
+
+        editor
+            .execute(&Command::SlideClip {
+                track_id: video_track,
+                clip_id: clip_ids[1],
+                delta: 10,
+            })
+            .expect("slide");
+        let timeline = editor.project().timeline();
+        assert_eq!(
+            timeline
+                .clip(video_track, clip_ids[0])
+                .expect("first")
+                .range(),
+            TimeRange::new(Frame::ZERO, Frame::new(60))
+        );
+        assert_eq!(
+            timeline
+                .clip(video_track, clip_ids[1])
+                .expect("middle")
+                .range(),
+            TimeRange::new(Frame::new(60), Frame::new(50))
+        );
+        let last = timeline.clip(video_track, clip_ids[2]).expect("last");
+        assert_eq!(
+            last.range(),
+            TimeRange::new(Frame::new(110), Frame::new(40))
+        );
+        assert_eq!(last.source_start(), Frame::new(110));
+        assert!(editor.undo());
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .clip(video_track, clip_ids[1])
+                .expect("middle")
+                .range(),
+            TimeRange::new(Frame::new(50), Frame::new(50))
+        );
+    }
+
+    #[test]
     fn roll_and_ripple_trim_check_source_bounds() {
         let (mut editor, asset_id, video_track, _) = editor_with_asset();
         let first = editor

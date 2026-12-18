@@ -27,6 +27,7 @@ Start here if you are new to the repository.
 - [ADR 0008](adr/0008-media-backend.md) — FFmpeg sidecar for media ingestion.
 - [ADR 0009](adr/0009-mcp-stdio-server.md) — standalone MCP stdio server.
 - [ADR 0010](adr/0010-playback-render-export.md) — CPU compositor, playback clock, audio output, and FFmpeg export.
+- [ADR 0011](adr/0011-audio-master-motion-scopes.md) — audio-master playback, device-format mixing, motion transforms, and preview scopes.
 
 ## Planning
 
