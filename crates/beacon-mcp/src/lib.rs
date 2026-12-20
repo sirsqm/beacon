@@ -227,7 +227,7 @@ fn resource_catalog() -> Value {
         {
             "uri": PROJECT_RESOURCE,
             "name": "Project snapshot",
-            "description": "Settings, duration, work range, tracks, clips, effects, and media.",
+            "description": "Settings, duration, work range, tracks, clips, transitions, effects, and media.",
             "mimeType": "application/json"
         },
         {

@@ -1,13 +1,13 @@
 //! The structured editing command set.
 
-use beacon_core::{AssetId, ClipId, EffectId, Frame, MarkerId, TimeRange, TrackId};
+use beacon_core::{AssetId, ClipId, EffectId, Frame, MarkerId, TimeRange, TrackId, TransitionId};
 use beacon_effects::{
     EffectDefinition, EffectError, EffectInstance, EffectRegistry, Keyframe, KeyframeInterpolation,
     ParameterValue,
 };
 use beacon_media::{MediaAsset, MediaKind};
 use beacon_project::{Project, ProjectSettings};
-use beacon_timeline::{Clip, Marker, MarkerColor, TimelineError, TrackKind};
+use beacon_timeline::{Clip, Marker, MarkerColor, TimelineError, TrackKind, TransitionKind};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CommandError;
@@ -259,6 +259,35 @@ pub enum Command {
         /// New exclusive end frame.
         new_end: Frame,
     },
+    /// Adds a transition between two adjacent video clips.
+    AddTransition {
+        /// Track containing both clips.
+        track_id: TrackId,
+        /// Outgoing clip.
+        left_clip_id: ClipId,
+        /// Incoming clip.
+        right_clip_id: ClipId,
+        /// Transition duration in frames.
+        duration: Frame,
+        /// Transition kind.
+        kind: TransitionKind,
+    },
+    /// Removes a transition.
+    RemoveTransition {
+        /// Track containing the transition.
+        track_id: TrackId,
+        /// Transition to remove.
+        transition_id: TransitionId,
+    },
+    /// Changes a transition duration.
+    SetTransitionDuration {
+        /// Track containing the transition.
+        track_id: TrackId,
+        /// Transition to update.
+        transition_id: TransitionId,
+        /// New duration in frames.
+        duration: Frame,
+    },
     /// Renames a clip.
     RenameClip {
         /// Track containing the clip.
@@ -443,6 +472,9 @@ pub const COMMAND_NAMES: &[&str] = &[
     "trim_clip",
     "roll_edit",
     "ripple_trim_clip",
+    "add_transition",
+    "remove_transition",
+    "set_transition_duration",
     "rename_clip",
     "set_clip_enabled",
     "add_effect",
@@ -492,6 +524,9 @@ impl Command {
             Self::TrimClip { .. } => "trim_clip",
             Self::RollEdit { .. } => "roll_edit",
             Self::RippleTrimClip { .. } => "ripple_trim_clip",
+            Self::AddTransition { .. } => "add_transition",
+            Self::RemoveTransition { .. } => "remove_transition",
+            Self::SetTransitionDuration { .. } => "set_transition_duration",
             Self::RenameClip { .. } => "rename_clip",
             Self::SetClipEnabled { .. } => "set_clip_enabled",
             Self::AddEffect { .. } => "add_effect",
@@ -551,6 +586,9 @@ impl Command {
             Self::RippleTrimClip { .. } => {
                 "Trim a clip and shift later clips by the out-point change."
             },
+            Self::AddTransition { .. } => "Add a cross dissolve between two adjacent video clips.",
+            Self::RemoveTransition { .. } => "Remove a transition from a video track.",
+            Self::SetTransitionDuration { .. } => "Change a transition duration.",
             Self::RenameClip { .. } => "Rename a clip.",
             Self::SetClipEnabled { .. } => "Enable or disable a clip.",
             Self::AddEffect { .. } => "Add an effect instance to a clip.",
@@ -1157,6 +1195,52 @@ impl Command {
                     affected.len().saturating_sub(1)
                 )))
             },
+            Self::AddTransition {
+                track_id,
+                left_clip_id,
+                right_clip_id,
+                duration,
+                kind,
+            } => {
+                let transition_id = project.timeline_mut().add_transition(
+                    *track_id,
+                    *left_clip_id,
+                    *right_clip_id,
+                    *duration,
+                    *kind,
+                )?;
+                Ok(CommandResult::new(format!(
+                    "Added {} over {} frames",
+                    kind.label(),
+                    duration.get()
+                ))
+                .created(EntityRef::Transition(transition_id)))
+            },
+            Self::RemoveTransition {
+                track_id,
+                transition_id,
+            } => {
+                project
+                    .timeline_mut()
+                    .remove_transition(*track_id, *transition_id)?;
+                Ok(CommandResult::new("Removed transition")
+                    .removed(EntityRef::Transition(*transition_id)))
+            },
+            Self::SetTransitionDuration {
+                track_id,
+                transition_id,
+                duration,
+            } => {
+                project.timeline_mut().set_transition_duration(
+                    *track_id,
+                    *transition_id,
+                    *duration,
+                )?;
+                Ok(CommandResult::new(format!(
+                    "Set transition duration to {} frames",
+                    duration.get()
+                )))
+            },
             Self::RenameClip {
                 track_id,
                 clip_id,
@@ -1437,6 +1521,41 @@ mod tests {
         assert!(json.contains("\"command\":\"slide_clip\""));
         let decoded: Command = serde_json::from_str(&json).expect("deserialize slide");
         assert_eq!(slide, decoded);
+    }
+
+    #[test]
+    fn transition_commands_round_trip_through_json() {
+        let add = Command::AddTransition {
+            track_id: TrackId::new(),
+            left_clip_id: ClipId::new(),
+            right_clip_id: ClipId::new(),
+            duration: Frame::new(12),
+            kind: TransitionKind::CrossDissolve,
+        };
+        let json = serde_json::to_string(&add).expect("serialize add");
+        assert!(json.contains("\"command\":\"add_transition\""));
+        assert!(json.contains("\"kind\":\"cross_dissolve\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize add");
+        assert_eq!(add, decoded);
+
+        let resize = Command::SetTransitionDuration {
+            track_id: TrackId::new(),
+            transition_id: TransitionId::new(),
+            duration: Frame::new(8),
+        };
+        let json = serde_json::to_string(&resize).expect("serialize resize");
+        assert!(json.contains("\"command\":\"set_transition_duration\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize resize");
+        assert_eq!(resize, decoded);
+
+        let remove = Command::RemoveTransition {
+            track_id: TrackId::new(),
+            transition_id: TransitionId::new(),
+        };
+        let json = serde_json::to_string(&remove).expect("serialize remove");
+        assert!(json.contains("\"command\":\"remove_transition\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize remove");
+        assert_eq!(remove, decoded);
     }
 
     #[test]

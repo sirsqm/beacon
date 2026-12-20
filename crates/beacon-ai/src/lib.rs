@@ -414,6 +414,19 @@ pub fn project_snapshot(project: &Project) -> Value {
                     })
                 })
                 .collect::<Vec<_>>();
+            let transitions = track
+                .transitions()
+                .iter()
+                .map(|transition| {
+                    json!({
+                        "id": transition.id(),
+                        "left_clip_id": transition.left_clip_id(),
+                        "right_clip_id": transition.right_clip_id(),
+                        "duration": transition.duration(),
+                        "kind": transition.kind(),
+                    })
+                })
+                .collect::<Vec<_>>();
             json!({
                 "id": track.id(),
                 "name": track.name(),
@@ -421,7 +434,8 @@ pub fn project_snapshot(project: &Project) -> Value {
                 "muted": track.muted(),
                 "solo": track.solo(),
                 "locked": track.locked(),
-                "clips": clips
+                "clips": clips,
+                "transitions": transitions
             })
         })
         .collect::<Vec<_>>();
@@ -482,6 +496,7 @@ mod tests {
     };
     use beacon_media::{MediaAsset, MediaKind};
     use beacon_project::{Project, ProjectSettings};
+    use beacon_timeline::TransitionKind;
 
     fn editor() -> (Editor, AssetId) {
         let mut project = Project::new("AI", ProjectSettings::default()).expect("project");
@@ -651,6 +666,57 @@ mod tests {
         assert_eq!(snapshot["out_point"], 48);
         assert_eq!(snapshot["work_range"]["start"], 12);
         assert_eq!(snapshot["work_range"]["duration"], 36);
+    }
+
+    #[test]
+    fn project_snapshot_includes_transitions() {
+        let (mut editor, asset_id) = editor();
+        let track = editor.project().timeline().tracks()[0].id();
+        let left = editor
+            .execute(&Command::AddClip {
+                track_id: track,
+                asset_id,
+                name: "left".to_owned(),
+                start: Frame::ZERO,
+                duration: Frame::new(50),
+                source_start: Frame::ZERO,
+            })
+            .expect("left clip");
+        let EntityRef::Clip(left_id) = left.created[0] else {
+            panic!("expected left clip");
+        };
+        let right = editor
+            .execute(&Command::AddClip {
+                track_id: track,
+                asset_id,
+                name: "right".to_owned(),
+                start: Frame::new(50),
+                duration: Frame::new(50),
+                source_start: Frame::new(20),
+            })
+            .expect("right clip");
+        let EntityRef::Clip(right_id) = right.created[0] else {
+            panic!("expected right clip");
+        };
+        let added = editor
+            .execute(&Command::AddTransition {
+                track_id: track,
+                left_clip_id: left_id,
+                right_clip_id: right_id,
+                duration: Frame::new(10),
+                kind: TransitionKind::CrossDissolve,
+            })
+            .expect("transition");
+        let EntityRef::Transition(transition_id) = added.created[0] else {
+            panic!("expected transition");
+        };
+        let snapshot = project_snapshot(editor.project());
+        let transition = &snapshot["tracks"][0]["transitions"][0];
+        assert_eq!(transition["id"], transition_id.to_string());
+        assert_eq!(transition["left_clip_id"], left_id.to_string());
+        assert_eq!(transition["right_clip_id"], right_id.to_string());
+        assert_eq!(transition["duration"], 10);
+        assert_eq!(transition["kind"], "cross_dissolve");
     }
 
     #[test]

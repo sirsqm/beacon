@@ -49,6 +49,7 @@ impl Editor {
         let snapshot = self.project.clone();
         match command.apply(&mut self.project) {
             Ok(result) => {
+                self.project.timeline_mut().prune_invalid_transitions();
                 self.push_undo(snapshot);
                 self.redo.clear();
                 self.revision = self.revision.saturating_add(1);
@@ -157,7 +158,7 @@ mod tests {
     };
     use beacon_media::{MediaAsset, MediaKind};
     use beacon_project::ProjectSettings;
-    use beacon_timeline::{MarkerColor, TrackKind};
+    use beacon_timeline::{MarkerColor, TrackKind, TransitionKind};
 
     fn editor_with_asset() -> (Editor, AssetId, TrackId, TrackId) {
         let mut project = Project::new("Editor", ProjectSettings::default()).expect("project");
@@ -217,6 +218,82 @@ mod tests {
         assert_eq!(editor.project().timeline().duration(), Frame::ZERO);
         assert!(!editor.can_undo());
         assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn transition_commands_apply_undo_and_redo() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let left = editor
+            .execute(&Command::AddClip {
+                track_id: video_track,
+                asset_id,
+                name: "left".to_owned(),
+                start: Frame::ZERO,
+                duration: Frame::new(50),
+                source_start: Frame::ZERO,
+            })
+            .expect("left clip");
+        let left_id = match left.created.first() {
+            Some(EntityRef::Clip(id)) => *id,
+            other => panic!("unexpected left result: {other:?}"),
+        };
+        let right = editor
+            .execute(&Command::AddClip {
+                track_id: video_track,
+                asset_id,
+                name: "right".to_owned(),
+                start: Frame::new(50),
+                duration: Frame::new(50),
+                source_start: Frame::new(20),
+            })
+            .expect("right clip");
+        let right_id = match right.created.first() {
+            Some(EntityRef::Clip(id)) => *id,
+            other => panic!("unexpected right result: {other:?}"),
+        };
+        let added = editor
+            .execute(&Command::AddTransition {
+                track_id: video_track,
+                left_clip_id: left_id,
+                right_clip_id: right_id,
+                duration: Frame::new(10),
+                kind: TransitionKind::CrossDissolve,
+            })
+            .expect("transition");
+        let transition_id = match added.created.first() {
+            Some(EntityRef::Transition(id)) => *id,
+            other => panic!("unexpected transition result: {other:?}"),
+        };
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .track(video_track)
+                .expect("track")
+                .transitions()
+                .len(),
+            1
+        );
+        assert!(editor.undo());
+        assert!(
+            editor
+                .project()
+                .timeline()
+                .track(video_track)
+                .expect("track")
+                .transitions()
+                .is_empty()
+        );
+        assert!(editor.redo());
+        assert_eq!(
+            editor
+                .project()
+                .timeline()
+                .transition(video_track, transition_id)
+                .expect("transition")
+                .duration(),
+            Frame::new(10)
+        );
     }
 
     #[test]

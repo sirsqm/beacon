@@ -53,9 +53,9 @@ interleaved buffer. Device output lives in `beacon-playback`.
 
 ### `beacon-timeline`
 
-`Timeline`, `Track`, `Clip`, and `TrackKind`. Owns overlap, lock, track
-mute/solo state, track reordering, split, trim, move, and effect-attachment
-rules. `Timeline::validate` is the post-load integrity check.
+`Timeline`, `Track`, `Clip`, `Transition`, and `TrackKind`. Owns overlap, lock,
+track mute/solo state, track reordering, split, trim, move, effect-attachment,
+and transition rules. `Timeline::validate` is the post-load integrity check.
 
 ### `beacon-project`
 

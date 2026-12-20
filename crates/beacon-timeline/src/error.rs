@@ -1,6 +1,6 @@
 //! Timeline errors.
 
-use beacon_core::{ClipId, EffectId, Frame, MarkerId, TrackId};
+use beacon_core::{ClipId, EffectId, Frame, MarkerId, TrackId, TransitionId};
 use thiserror::Error;
 
 /// Errors produced by timeline edits and validation.
@@ -75,6 +75,47 @@ pub enum TimelineError {
     /// A slide edit requires an adjacent clip on both sides.
     #[error("clip {0} needs adjacent clips on both sides for a slide edit")]
     SlideNeedsNeighbors(ClipId),
+    /// No transition with this identifier exists on the track.
+    #[error("transition {0} was not found")]
+    TransitionNotFound(TransitionId),
+    /// A transition already exists between this clip pair.
+    #[error("a transition already exists between clips {left} and {right}")]
+    DuplicateTransition {
+        /// Left clip.
+        left: ClipId,
+        /// Right clip.
+        right: ClipId,
+    },
+    /// Transitions must span at least two frames.
+    #[error("transition duration must be at least two frames, got {0}")]
+    TransitionTooShort(Frame),
+    /// A transition is longer than the outgoing clip.
+    #[error("transition duration {duration} exceeds the outgoing clip duration {available}")]
+    TransitionTooLong {
+        /// Requested duration.
+        duration: Frame,
+        /// Available frames in the outgoing clip.
+        available: Frame,
+    },
+    /// The incoming clip has too few source frames before its in point.
+    #[error(
+        "transition needs {required} source frames before the incoming clip, but only {available} are available"
+    )]
+    InsufficientTransitionHandles {
+        /// Required source frames.
+        required: Frame,
+        /// Available source frames before the incoming clip.
+        available: Frame,
+    },
+    /// Transition windows overlap on the same track.
+    #[error("transition window overlaps existing transition {existing}")]
+    TransitionOverlap {
+        /// Existing transition.
+        existing: TransitionId,
+    },
+    /// Transitions are currently supported only on video tracks.
+    #[error("track {0} does not support transitions")]
+    TransitionRequiresVideoTrack(TrackId),
     /// A roll edit point must lie strictly inside the adjacent pair.
     #[error("roll point {at} must lie inside {start}..{end}")]
     InvalidRoll {

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use beacon_core::{ClipId, EffectId, Frame, MarkerId, TimeRange, TrackId};
+use beacon_core::{ClipId, EffectId, Frame, MarkerId, TimeRange, TrackId, TransitionId};
 use beacon_effects::{EffectInstance, ParameterValue};
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,7 @@ use crate::clip::Clip;
 use crate::error::TimelineError;
 use crate::marker::{Marker, MarkerColor};
 use crate::track::{Track, TrackKind};
+use crate::transition::{MIN_TRANSITION_FRAMES, Transition, TransitionKind};
 
 /// An ordered collection of tracks and timeline markers.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -274,6 +275,76 @@ impl Timeline {
         track.remove_clip(clip_id)
     }
 
+    /// Returns a transition by track and transition identifier.
+    #[must_use]
+    pub fn transition(
+        &self,
+        track_id: TrackId,
+        transition_id: TransitionId,
+    ) -> Option<&Transition> {
+        self.track(track_id)?.transition(transition_id)
+    }
+
+    /// Adds a transition between two adjacent clips on a video track.
+    pub fn add_transition(
+        &mut self,
+        track_id: TrackId,
+        left_clip_id: ClipId,
+        right_clip_id: ClipId,
+        duration: Frame,
+        kind: TransitionKind,
+    ) -> Result<TransitionId, TimelineError> {
+        let track = self.track_mut(track_id)?;
+        ensure_unlocked(track)?;
+        if track.kind() != TrackKind::Video {
+            return Err(TimelineError::TransitionRequiresVideoTrack(track_id));
+        }
+        if track
+            .transition_between(left_clip_id, right_clip_id)
+            .is_some()
+        {
+            return Err(TimelineError::DuplicateTransition {
+                left: left_clip_id,
+                right: right_clip_id,
+            });
+        }
+        let transition = Transition::new(left_clip_id, right_clip_id, duration, kind)?;
+        validate_transition(track, &transition, None)?;
+        let id = transition.id();
+        track.add_transition(transition);
+        Ok(id)
+    }
+
+    /// Removes a transition from a track.
+    pub fn remove_transition(
+        &mut self,
+        track_id: TrackId,
+        transition_id: TransitionId,
+    ) -> Result<Transition, TimelineError> {
+        let track = self.track_mut(track_id)?;
+        ensure_unlocked(track)?;
+        track.remove_transition(transition_id)
+    }
+
+    /// Changes the duration of a transition.
+    pub fn set_transition_duration(
+        &mut self,
+        track_id: TrackId,
+        transition_id: TransitionId,
+        duration: Frame,
+    ) -> Result<(), TimelineError> {
+        let track = self.track_mut(track_id)?;
+        ensure_unlocked(track)?;
+        let mut transition = track
+            .transition(transition_id)
+            .cloned()
+            .ok_or(TimelineError::TransitionNotFound(transition_id))?;
+        transition.set_duration(duration)?;
+        validate_transition(track, &transition, Some(transition_id))?;
+        *track.transition_mut(transition_id)? = transition;
+        Ok(())
+    }
+
     /// Moves a clip to a new start frame on the same track.
     pub fn move_clip(
         &mut self,
@@ -296,6 +367,7 @@ impl Timeline {
         }
         self.tracks[index].clips[clip_index].set_range(new_range);
         self.tracks[index].sort_clips();
+        self.prune_invalid_transitions();
         Ok(())
     }
 
@@ -330,6 +402,7 @@ impl Timeline {
         let mut clip = self.tracks[from_index].remove_clip(clip_id)?;
         clip.set_range(new_range);
         self.tracks[to_index].add_clip(clip)?;
+        self.prune_invalid_transitions();
         Ok(())
     }
 
@@ -379,6 +452,7 @@ impl Timeline {
             first_duration,
         ));
         self.tracks[index].add_clip(second)?;
+        self.prune_invalid_transitions();
         Ok((first_id, second_id))
     }
 
@@ -427,6 +501,7 @@ impl Timeline {
         let clip = &mut self.tracks[index].clips[clip_index];
         clip.set_range(new_range);
         clip.set_source_start(source_start);
+        self.prune_invalid_transitions();
         Ok(())
     }
 
@@ -492,6 +567,7 @@ impl Timeline {
         let right = &mut self.tracks[index].clips[right_index];
         right.set_range(TimeRange::new(at, right_end.saturating_sub(at)));
         right.set_source_start(right_source);
+        self.prune_invalid_transitions();
         Ok(())
     }
 
@@ -579,6 +655,7 @@ impl Timeline {
         ));
         self.tracks[index].clips[next_index].set_source_start(new_next_source);
         self.tracks[index].sort_clips();
+        self.prune_invalid_transitions();
         Ok(vec![previous_id, clip_id, next_id])
     }
 
@@ -667,6 +744,7 @@ impl Timeline {
             }
         }
         self.tracks[index].sort_clips();
+        self.prune_invalid_transitions();
         Ok(affected)
     }
 
@@ -724,6 +802,7 @@ impl Timeline {
                 clip.set_range(TimeRange::new(new_start, clip.range().duration()));
             }
         }
+        self.prune_invalid_transitions();
         Ok(removed)
     }
 
@@ -806,6 +885,7 @@ impl Timeline {
             track.clips = next;
             track.sort_clips();
         }
+        self.prune_invalid_transitions();
         Ok(affected)
     }
 
@@ -819,6 +899,7 @@ impl Timeline {
         let track = self.track_mut(track_id)?;
         ensure_unlocked(track)?;
         track.clip_mut(clip_id)?.set_source_start(new_source_start);
+        self.prune_invalid_transitions();
         Ok(())
     }
 
@@ -938,16 +1019,41 @@ impl Timeline {
             .collect()
     }
 
+    /// Removes transitions invalidated by clip edits.
+    ///
+    /// Structural edits can break adjacency, shrink source handles, or move a
+    /// clip away from its transition partner. Commands call this after mutation
+    /// so the timeline never retains a transition that cannot render.
+    pub fn prune_invalid_transitions(&mut self) {
+        for track in &mut self.tracks {
+            let invalid = track
+                .transitions()
+                .iter()
+                .filter(|transition| {
+                    validate_transition(track, transition, Some(transition.id())).is_err()
+                })
+                .map(Transition::id)
+                .collect::<HashSet<_>>();
+            track
+                .transitions
+                .retain(|transition| !invalid.contains(&transition.id()));
+        }
+    }
+
     /// Validates structural invariants after construction or deserialization.
     pub fn validate(&self) -> Result<(), TimelineError> {
         let mut track_ids = HashSet::new();
         let mut clip_ids = HashSet::new();
+        let mut transition_ids = HashSet::new();
         for track in &self.tracks {
             if !track_ids.insert(track.id()) {
                 return Err(TimelineError::DuplicateTrackId(track.id()));
             }
             if track.name().trim().is_empty() {
                 return Err(TimelineError::EmptyTrackName);
+            }
+            if !track.transitions().is_empty() && track.kind() != TrackKind::Video {
+                return Err(TimelineError::TransitionRequiresVideoTrack(track.id()));
             }
             let mut sorted = track.clips().to_vec();
             sorted.sort_by_key(|clip| clip.range().start());
@@ -977,6 +1083,15 @@ impl Timeline {
                         return Err(TimelineError::DuplicateEffect(effect.id()));
                     }
                 }
+            }
+            for transition in track.transitions() {
+                if !transition_ids.insert(transition.id()) {
+                    return Err(TimelineError::DuplicateTransition {
+                        left: transition.left_clip_id(),
+                        right: transition.right_clip_id(),
+                    });
+                }
+                validate_transition(track, transition, Some(transition.id()))?;
             }
         }
         if let (Some(in_point), Some(out_point)) = (self.in_point, self.out_point)
@@ -1044,6 +1159,63 @@ impl Timeline {
     fn sort_markers(&mut self) {
         self.markers.sort_by_key(Marker::frame);
     }
+}
+
+fn validate_transition(
+    track: &Track,
+    transition: &Transition,
+    exclude: Option<TransitionId>,
+) -> Result<(), TimelineError> {
+    let left = track
+        .clip(transition.left_clip_id())
+        .ok_or(TimelineError::ClipNotFound(transition.left_clip_id()))?;
+    let right = track
+        .clip(transition.right_clip_id())
+        .ok_or(TimelineError::ClipNotFound(transition.right_clip_id()))?;
+    if transition.duration().get() < MIN_TRANSITION_FRAMES {
+        return Err(TimelineError::TransitionTooShort(transition.duration()));
+    }
+    if left.range().end() != right.range().start() {
+        return Err(TimelineError::ClipsNotAdjacent {
+            left: left.id(),
+            right: right.id(),
+        });
+    }
+    if transition.duration() > left.range().duration() {
+        return Err(TimelineError::TransitionTooLong {
+            duration: transition.duration(),
+            available: left.range().duration(),
+        });
+    }
+    if right.source_start() < transition.duration() {
+        return Err(TimelineError::InsufficientTransitionHandles {
+            required: transition.duration(),
+            available: right.source_start(),
+        });
+    }
+    let Some(window) = transition.window(left, right) else {
+        return Err(TimelineError::ClipsNotAdjacent {
+            left: left.id(),
+            right: right.id(),
+        });
+    };
+    for existing in track.transitions() {
+        if Some(existing.id()) == exclude {
+            continue;
+        }
+        let Some((existing_left, existing_right)) = track.transition_clips(existing) else {
+            continue;
+        };
+        let Some(existing_window) = existing.window(existing_left, existing_right) else {
+            continue;
+        };
+        if window.overlaps(existing_window) {
+            return Err(TimelineError::TransitionOverlap {
+                existing: existing.id(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn ensure_unlocked(track: &Track) -> Result<(), TimelineError> {
@@ -1825,5 +1997,156 @@ mod tests {
         assert_eq!(active[0].0.id(), track);
         assert_eq!(active[0].1.id(), clip_id);
         assert!(timeline.clips_at(Frame::new(200)).is_empty());
+    }
+
+    fn timeline_with_adjacent_clips() -> (Timeline, TrackId, ClipId, ClipId) {
+        let mut timeline = Timeline::new();
+        let track = timeline
+            .add_track("Video 1", TrackKind::Video)
+            .expect("track");
+        let left = Clip::new(
+            AssetId::new(),
+            "left",
+            TimeRange::new(Frame::ZERO, Frame::new(50)),
+            Frame::ZERO,
+        )
+        .expect("left clip");
+        let right = Clip::new(
+            AssetId::new(),
+            "right",
+            TimeRange::new(Frame::new(50), Frame::new(50)),
+            Frame::new(20),
+        )
+        .expect("right clip");
+        let left_id = timeline.add_clip(track, left).expect("add left");
+        let right_id = timeline.add_clip(track, right).expect("add right");
+        (timeline, track, left_id, right_id)
+    }
+
+    #[test]
+    fn transitions_validate_and_update_duration() {
+        let (mut timeline, track, left, right) = timeline_with_adjacent_clips();
+        let transition = timeline
+            .add_transition(
+                track,
+                left,
+                right,
+                Frame::new(10),
+                TransitionKind::CrossDissolve,
+            )
+            .expect("add transition");
+        let stored = timeline.transition(track, transition).expect("transition");
+        assert_eq!(stored.duration(), Frame::new(10));
+        assert_eq!(timeline.tracks()[0].transitions().len(), 1);
+        timeline
+            .set_transition_duration(track, transition, Frame::new(12))
+            .expect("resize");
+        assert_eq!(
+            timeline
+                .transition(track, transition)
+                .expect("transition")
+                .duration(),
+            Frame::new(12)
+        );
+        timeline
+            .remove_transition(track, transition)
+            .expect("remove");
+        assert!(timeline.transition(track, transition).is_none());
+    }
+
+    #[test]
+    fn transitions_reject_bad_handles_durations_and_adjacency() {
+        let (mut timeline, track, left, right) = timeline_with_adjacent_clips();
+        assert!(matches!(
+            timeline.add_transition(
+                track,
+                left,
+                right,
+                Frame::new(1),
+                TransitionKind::CrossDissolve
+            ),
+            Err(TimelineError::TransitionTooShort(_))
+        ));
+        assert!(matches!(
+            timeline.add_transition(
+                track,
+                left,
+                right,
+                Frame::new(21),
+                TransitionKind::CrossDissolve
+            ),
+            Err(TimelineError::InsufficientTransitionHandles { .. })
+        ));
+        let other = timeline
+            .add_clip(
+                track,
+                Clip::new(
+                    AssetId::new(),
+                    "other",
+                    TimeRange::new(Frame::new(200), Frame::new(20)),
+                    Frame::new(20),
+                )
+                .expect("clip"),
+            )
+            .expect("add other");
+        assert!(matches!(
+            timeline.add_transition(
+                track,
+                left,
+                other,
+                Frame::new(10),
+                TransitionKind::CrossDissolve
+            ),
+            Err(TimelineError::ClipsNotAdjacent { .. })
+        ));
+        assert!(matches!(
+            timeline.add_transition(
+                track,
+                left,
+                right,
+                Frame::new(60),
+                TransitionKind::CrossDissolve
+            ),
+            Err(TimelineError::TransitionTooLong { .. })
+        ));
+        assert!(
+            timeline
+                .add_transition(
+                    track,
+                    left,
+                    right,
+                    Frame::new(10),
+                    TransitionKind::CrossDissolve
+                )
+                .is_ok()
+        );
+        assert!(matches!(
+            timeline.add_transition(
+                track,
+                left,
+                right,
+                Frame::new(10),
+                TransitionKind::CrossDissolve
+            ),
+            Err(TimelineError::DuplicateTransition { .. })
+        ));
+    }
+
+    #[test]
+    fn transitions_are_pruned_when_handles_disappear() {
+        let (mut timeline, track, left, right) = timeline_with_adjacent_clips();
+        timeline
+            .add_transition(
+                track,
+                left,
+                right,
+                Frame::new(10),
+                TransitionKind::CrossDissolve,
+            )
+            .expect("transition");
+        timeline
+            .slip_clip(track, right, Frame::new(5))
+            .expect("slip");
+        assert!(timeline.tracks()[0].transitions().is_empty());
     }
 }

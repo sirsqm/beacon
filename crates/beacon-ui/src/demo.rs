@@ -8,7 +8,7 @@ use beacon_core::{Frame, Resolution, TimeRange};
 use beacon_effects::{EffectInstance, builtin_effects};
 use beacon_media::{AudioProperties, MediaAsset, MediaKind};
 use beacon_project::{Project, ProjectSettings};
-use beacon_timeline::Clip;
+use beacon_timeline::{Clip, TransitionKind};
 
 /// Builds the demo project shown on first launch.
 pub(crate) fn demo_project() -> Project {
@@ -62,8 +62,8 @@ pub(crate) fn demo_project() -> Project {
     let city_clip = Clip::new(
         city_id,
         "City",
-        TimeRange::new(Frame::new(180), Frame::new(150)),
-        Frame::ZERO,
+        TimeRange::new(Frame::new(150), Frame::new(150)),
+        Frame::new(20),
     )
     .expect("valid clip");
     let music_clip = Clip::new(
@@ -86,6 +86,16 @@ pub(crate) fn demo_project() -> Project {
         .timeline_mut()
         .add_clip(audio_track, music_clip)
         .expect("add music clip");
+    project
+        .timeline_mut()
+        .add_transition(
+            video_track,
+            aurora_clip_id,
+            city_clip_id,
+            Frame::new(12),
+            TransitionKind::CrossDissolve,
+        )
+        .expect("add transition");
 
     let effects = builtin_effects();
     let opacity = effects

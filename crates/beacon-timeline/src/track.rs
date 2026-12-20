@@ -1,10 +1,11 @@
 //! Track model.
 
-use beacon_core::{ClipId, Frame, TimeRange, TrackId};
+use beacon_core::{ClipId, Frame, TimeRange, TrackId, TransitionId};
 use serde::{Deserialize, Serialize};
 
 use crate::clip::Clip;
 use crate::error::TimelineError;
+use crate::transition::Transition;
 
 /// The role a track plays in playback and rendering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,6 +51,8 @@ pub struct Track {
     kind: TrackKind,
     pub(crate) clips: Vec<Clip>,
     #[serde(default)]
+    pub(crate) transitions: Vec<Transition>,
+    #[serde(default)]
     muted: bool,
     #[serde(default)]
     solo: bool,
@@ -69,6 +72,7 @@ impl Track {
             name,
             kind,
             clips: Vec::new(),
+            transitions: Vec::new(),
             muted: false,
             solo: false,
             locked: false,
@@ -103,6 +107,46 @@ impl Track {
     #[must_use]
     pub fn clip(&self, id: ClipId) -> Option<&Clip> {
         self.clips.iter().find(|clip| clip.id() == id)
+    }
+
+    /// Returns the transitions on this track.
+    #[must_use]
+    pub fn transitions(&self) -> &[Transition] {
+        &self.transitions
+    }
+
+    /// Returns a transition by identifier.
+    #[must_use]
+    pub fn transition(&self, id: TransitionId) -> Option<&Transition> {
+        self.transitions
+            .iter()
+            .find(|transition| transition.id() == id)
+    }
+
+    /// Returns the transition between two adjacent clips.
+    #[must_use]
+    pub fn transition_between(&self, left: ClipId, right: ClipId) -> Option<&Transition> {
+        self.transitions.iter().find(|transition| {
+            transition.left_clip_id() == left && transition.right_clip_id() == right
+        })
+    }
+
+    /// Returns the clips referenced by a transition.
+    #[must_use]
+    pub fn transition_clips(&self, transition: &Transition) -> Option<(&Clip, &Clip)> {
+        Some((
+            self.clip(transition.left_clip_id())?,
+            self.clip(transition.right_clip_id())?,
+        ))
+    }
+
+    /// Returns the transitions whose window contains a frame.
+    pub fn transitions_at(&self, frame: Frame) -> impl Iterator<Item = &Transition> {
+        self.transitions.iter().filter(move |transition| {
+            self.transition_clips(transition)
+                .and_then(|(left, right)| transition.window(left, right))
+                .is_some_and(|window| window.contains(frame))
+        })
     }
 
     /// Returns whether the track is muted.
@@ -183,7 +227,38 @@ impl Track {
 
     pub(crate) fn remove_clip(&mut self, id: ClipId) -> Result<Clip, TimelineError> {
         let index = self.clip_index(id)?;
-        Ok(self.clips.remove(index))
+        let clip = self.clips.remove(index);
+        self.transitions.retain(|transition| {
+            transition.left_clip_id() != id && transition.right_clip_id() != id
+        });
+        Ok(clip)
+    }
+
+    pub(crate) fn add_transition(&mut self, transition: Transition) {
+        self.transitions.push(transition);
+    }
+
+    pub(crate) fn remove_transition(
+        &mut self,
+        id: TransitionId,
+    ) -> Result<Transition, TimelineError> {
+        let index = self.transition_index(id)?;
+        Ok(self.transitions.remove(index))
+    }
+
+    pub(crate) fn transition_mut(
+        &mut self,
+        id: TransitionId,
+    ) -> Result<&mut Transition, TimelineError> {
+        let index = self.transition_index(id)?;
+        Ok(&mut self.transitions[index])
+    }
+
+    pub(crate) fn transition_index(&self, id: TransitionId) -> Result<usize, TimelineError> {
+        self.transitions
+            .iter()
+            .position(|transition| transition.id() == id)
+            .ok_or(TimelineError::TransitionNotFound(id))
     }
 
     pub(crate) fn clip_mut(&mut self, id: ClipId) -> Result<&mut Clip, TimelineError> {

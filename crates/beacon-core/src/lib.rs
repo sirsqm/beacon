@@ -11,5 +11,5 @@ pub mod ids;
 pub mod time;
 
 pub use error::{CoreError, Result};
-pub use ids::{AssetId, ClipId, EffectId, MarkerId, TrackId};
+pub use ids::{AssetId, ClipId, EffectId, MarkerId, TrackId, TransitionId};
 pub use time::{Frame, FrameRate, Resolution, SampleRate, TimeRange, Timecode};

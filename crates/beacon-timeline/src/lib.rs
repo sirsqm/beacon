@@ -11,9 +11,11 @@ mod error;
 mod marker;
 mod timeline;
 mod track;
+mod transition;
 
 pub use clip::Clip;
 pub use error::TimelineError;
 pub use marker::{Marker, MarkerColor};
 pub use timeline::Timeline;
 pub use track::{Track, TrackKind};
+pub use transition::{MIN_TRANSITION_FRAMES, Transition, TransitionKind};

@@ -45,7 +45,7 @@ The catalog comes from `beacon_ai::tool_catalog()`:
 
 | Tool | Purpose |
 | --- | --- |
-| `beacon_get_project` | Read-only snapshot of settings, tracks, clips, effects, and media |
+| `beacon_get_project` | Read-only snapshot of settings, tracks, clips, transitions, effects, and media |
 | `beacon_list_commands` | Discover every supported structured editing command |
 | `beacon_list_effects` | Discover built-in effect types, parameter ranges, and defaults |
 | `beacon_execute_command` | Apply one validated, undoable command |
@@ -64,8 +64,8 @@ Read-only resources expose project state without a tool call:
 
 | URI | Contents |
 | --- | --- |
-| `beacon://project` | Settings, duration, work range, tracks, clips, effects, markers, and media |
-| `beacon://timeline` | Timeline duration, in/out points, tracks, clips, effects, and markers |
+| `beacon://project` | Settings, duration, work range, tracks, clips, transitions, effects, markers, and media |
+| `beacon://timeline` | Timeline duration, in/out points, tracks, clips, transitions, effects, and markers |
 | `beacon://media` | Imported media assets and metadata |
 | `beacon://commands` | Structured command names accepted by `beacon_execute_command` |
 

@@ -150,8 +150,15 @@ pub struct VideoLayer {
     pub asset_id: AssetId,
     /// Frame of the source asset to sample.
     pub source_frame: Frame,
+    /// Layer opacity before clip effects are applied.
+    #[serde(default = "default_layer_opacity")]
+    pub opacity: f32,
     /// Effect chain, in application order.
     pub effects: Vec<EffectInstance>,
+}
+
+fn default_layer_opacity() -> f32 {
+    1.0
 }
 
 /// An audio layer in a render plan.
@@ -200,33 +207,83 @@ pub fn plan_frame(project: &Project, frame: Frame) -> RenderPlan {
         if track.muted() || (any_solo && !track.solo()) {
             continue;
         }
-        for clip in track.clips_at(frame) {
-            if !clip.enabled() {
-                continue;
-            }
-            let source_frame = clip
-                .source_start()
-                .saturating_add(frame.saturating_sub(clip.range().start()));
-            match track.kind() {
-                TrackKind::Video => plan.video_layers.push(VideoLayer {
-                    track_id: track.id(),
-                    clip_id: clip.id(),
-                    asset_id: clip.asset_id(),
-                    source_frame,
-                    effects: clip.effects().to_vec(),
-                }),
-                TrackKind::Audio => plan.audio_layers.push(AudioLayer {
-                    track_id: track.id(),
-                    clip_id: clip.id(),
-                    asset_id: clip.asset_id(),
-                    source_frame,
-                    effects: clip.effects().to_vec(),
-                }),
-                TrackKind::Subtitle => {},
-            }
+        match track.kind() {
+            TrackKind::Video => plan.video_layers.extend(plan_video_track(track, frame)),
+            TrackKind::Audio => {
+                for clip in track.clips_at(frame) {
+                    if !clip.enabled() {
+                        continue;
+                    }
+                    plan.audio_layers.push(AudioLayer {
+                        track_id: track.id(),
+                        clip_id: clip.id(),
+                        asset_id: clip.asset_id(),
+                        source_frame: source_frame(clip, frame),
+                        effects: clip.effects().to_vec(),
+                    });
+                }
+            },
+            TrackKind::Subtitle => {},
         }
     }
     plan
+}
+
+fn source_frame(clip: &beacon_timeline::Clip, frame: Frame) -> Frame {
+    clip.source_start()
+        .saturating_add(frame.saturating_sub(clip.range().start()))
+}
+
+fn plan_video_track(track: &beacon_timeline::Track, frame: Frame) -> Vec<VideoLayer> {
+    let mut layers = track
+        .clips_at(frame)
+        .filter(|clip| clip.enabled())
+        .map(|clip| VideoLayer {
+            track_id: track.id(),
+            clip_id: clip.id(),
+            asset_id: clip.asset_id(),
+            source_frame: source_frame(clip, frame),
+            opacity: 1.0,
+            effects: clip.effects().to_vec(),
+        })
+        .collect::<Vec<_>>();
+
+    for transition in track.transitions_at(frame) {
+        let Some((left, right)) = track.transition_clips(transition) else {
+            continue;
+        };
+        if !left.enabled() || !right.enabled() {
+            continue;
+        }
+        let Some(progress) = transition.progress(left, right, frame) else {
+            continue;
+        };
+        layers.retain(|layer| layer.clip_id != left.id() && layer.clip_id != right.id());
+        let incoming_source = right
+            .source_start()
+            .saturating_sub(right.range().start().saturating_sub(frame));
+        if progress < 1.0 {
+            layers.push(VideoLayer {
+                track_id: track.id(),
+                clip_id: left.id(),
+                asset_id: left.asset_id(),
+                source_frame: source_frame(left, frame),
+                opacity: 1.0 - progress,
+                effects: left.effects().to_vec(),
+            });
+        }
+        if progress > 0.0 {
+            layers.push(VideoLayer {
+                track_id: track.id(),
+                clip_id: right.id(),
+                asset_id: right.asset_id(),
+                source_frame: incoming_source,
+                opacity: progress,
+                effects: right.effects().to_vec(),
+            });
+        }
+    }
+    layers
 }
 
 /// A source of decoded video frames used by the compositor.
@@ -444,7 +501,7 @@ fn blend_layer(
     layer: &VideoLayer,
     source_frame: Frame,
 ) {
-    let mut opacity = 1.0_f32;
+    let mut opacity = layer.opacity.clamp(0.0, 1.0);
     let mut brightness = 0.0_f32;
     let mut saturation = 1.0_f32;
     let mut transform = Transform::default();
@@ -588,7 +645,7 @@ mod tests {
     use beacon_core::{AssetId, TimeRange};
     use beacon_media::{MediaAsset, MediaKind};
     use beacon_project::ProjectSettings;
-    use beacon_timeline::{Clip, TrackKind};
+    use beacon_timeline::{Clip, TrackKind, TransitionKind};
 
     fn project_with_clip(kind: TrackKind) -> (Project, TrackId, ClipId) {
         let mut project = Project::new("Render", ProjectSettings::default()).expect("project");
@@ -705,12 +762,71 @@ mod tests {
         }
     }
 
+    fn project_with_transition() -> (Project, TrackId, ClipId, ClipId) {
+        let mut project = Project::new("Transition", ProjectSettings::default()).expect("project");
+        let left_asset = MediaAsset::new(
+            AssetId::new(),
+            "left.mp4",
+            "media/left.mp4",
+            MediaKind::Video,
+        )
+        .expect("asset")
+        .with_duration(Frame::new(100));
+        let right_asset = MediaAsset::new(
+            AssetId::new(),
+            "right.mp4",
+            "media/right.mp4",
+            MediaKind::Video,
+        )
+        .expect("asset")
+        .with_duration(Frame::new(100));
+        let left_asset_id = left_asset.id();
+        let right_asset_id = right_asset.id();
+        project.add_asset(left_asset).expect("left asset");
+        project.add_asset(right_asset).expect("right asset");
+        let track = project
+            .timeline_mut()
+            .add_track("Track", TrackKind::Video)
+            .expect("track");
+        let left = Clip::new(
+            left_asset_id,
+            "left",
+            TimeRange::new(Frame::ZERO, Frame::new(30)),
+            Frame::ZERO,
+        )
+        .expect("left clip");
+        let right = Clip::new(
+            right_asset_id,
+            "right",
+            TimeRange::new(Frame::new(30), Frame::new(30)),
+            Frame::new(10),
+        )
+        .expect("right clip");
+        let left_id = project.timeline_mut().add_clip(track, left).expect("left");
+        let right_id = project
+            .timeline_mut()
+            .add_clip(track, right)
+            .expect("right");
+        project
+            .timeline_mut()
+            .add_transition(
+                track,
+                left_id,
+                right_id,
+                Frame::new(10),
+                TransitionKind::CrossDissolve,
+            )
+            .expect("transition");
+        (project, track, left_id, right_id)
+    }
+
     fn layer(asset_id: AssetId, effects: Vec<EffectInstance>) -> VideoLayer {
         VideoLayer {
             track_id: TrackId::new(),
             clip_id: ClipId::new(),
             asset_id,
             source_frame: Frame::ZERO,
+            opacity: 1.0,
             effects,
         }
     }
@@ -799,6 +915,51 @@ mod tests {
         let frame = compositor.render(&request, &plan).expect("render");
         assert_eq!(&frame.rgba()[0..4], &[0, 0, 0, 255]);
         assert_eq!(&frame.rgba()[20..24], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn plan_blends_both_clips_during_a_transition() {
+        let (project, track, left_id, right_id) = project_with_transition();
+        let plan = plan_frame(&project, Frame::new(25));
+        assert_eq!(plan.video_layers.len(), 2);
+        let left = &plan.video_layers[0];
+        let right = &plan.video_layers[1];
+        assert_eq!(left.track_id, track);
+        assert_eq!(left.clip_id, left_id);
+        assert_eq!(right.track_id, track);
+        assert_eq!(right.clip_id, right_id);
+        assert!((left.opacity - 4.0 / 9.0).abs() < 1e-6);
+        assert!((right.opacity - 5.0 / 9.0).abs() < 1e-6);
+        assert_eq!(right.source_frame, Frame::new(5));
+
+        assert_eq!(plan_frame(&project, Frame::new(20)).video_layers.len(), 1);
+        assert_eq!(plan_frame(&project, Frame::new(29)).video_layers.len(), 1);
+        let normal = plan_frame(&project, Frame::new(30));
+        assert_eq!(normal.video_layers.len(), 1);
+        assert_eq!(normal.video_layers[0].clip_id, right_id);
+    }
+
+    #[test]
+    fn compositor_applies_layer_opacity() {
+        let asset = AssetId::new();
+        let source = solid_source(&[(asset, [255, 0, 0, 255])]);
+        let mut compositor = CpuCompositor::new(source);
+        let output = Resolution::new(1, 1).expect("resolution");
+        let request = RenderRequest {
+            frame: Frame::ZERO,
+            output,
+            quality: PreviewQuality::Full,
+            frame_rate: FrameRate::fps_30(),
+        };
+        let mut layer = layer(asset, Vec::new());
+        layer.opacity = 0.5;
+        let plan = RenderPlan {
+            frame: Frame::ZERO,
+            video_layers: vec![layer],
+            audio_layers: Vec::new(),
+        };
+        let frame = compositor.render(&request, &plan).expect("render");
+        assert_eq!(frame.rgba(), &[128, 0, 0, 255]);
     }
 
     #[test]

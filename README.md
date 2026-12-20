@@ -15,8 +15,8 @@ workspace architecture, a command-driven editing model, a working desktop shell
 with an interactive timeline, real media ingestion through FFmpeg, a composited
 real-time preview, timeline audio mixing and device output, portable project
 files, FFmpeg-backed export, and a standalone MCP server. The test and CI
-infrastructure is in place to grow safely. GPU compositing, transitions, advanced
-colour, and a native codec stack remain roadmap work.
+infrastructure is in place to grow safely. GPU compositing, more transition
+kinds, advanced colour, and a native codec stack remain roadmap work.
 
 ## Philosophy
 
@@ -34,7 +34,8 @@ colour, and a native codec stack remain roadmap work.
 - Frame-accurate time, typed identifiers, and validated timeline edits,
   including split, trim, roll, ripple trim, slide, move, duplicate, ripple
   delete, source slip, single-clip copy/cut/paste, markers, in/out points,
-  ripple range deletion, and clip-edge snapping.
+  ripple range deletion, clip-edge snapping, and cross-dissolve transitions
+  between adjacent video clips.
 - Track controls for mute, solo, lock, and composite-order reordering.
 - Project documents with versioned JSON serialization, round-trip tests, and
   media paths that stay portable when media lives under the project directory.
@@ -61,8 +62,9 @@ colour, and a native codec stack remain roadmap work.
   interactive timeline with scrubbing, selection, previous/next clip navigation,
   zoom-to-fit, dragging, splitting, trimming, roll edits, ripple trimming, slide
   edits, duplication, ripple deletion, source slipping, copy/cut/paste, markers,
-  in/out range selection, ripple range deletion, work-range playback with
-  optional looping, snapping, and track controls.
+  cross-dissolve transitions with duration editing, in/out range selection,
+  ripple range deletion, work-range playback with optional looping, snapping,
+  and track controls.
 - Keyboard shortcuts for playback, navigation, editing, clipboard, markers, and
   range selection.
 - Formatting, linting, documentation, test, and cross-platform CI configuration.
@@ -71,16 +73,17 @@ colour, and a native codec stack remain roadmap work.
 
 Yes, for focused timeline assembly, preview, and short-form export. You can
 launch the desktop app, import real media, place clips, trim and split them,
-reorder and solo tracks, animate effect parameters, edit markers, set a work
-range, copy and paste clips, play a composited preview with audio, export an
-H.264/AAC MP4, save and reload a project, and inspect the editing state through
-MCP.
+reorder and solo tracks, animate effect parameters, add cross dissolves between
+adjacent clips, edit markers, set a work range, copy and paste clips, play a
+composited preview with audio, export an H.264/AAC MP4, save and reload a
+project, and inspect the editing state through MCP.
 
 It is not yet a complete replacement for a professional NLE. The preview uses a
 CPU compositor and an FFmpeg sidecar that decodes one frame per request, so
 playback drops frames when decoding cannot keep up. Audio is pre-mixed for the
-selected range before playback starts. GPU compositing, transitions, advanced
-colour, subtitles, proxy media, and a native codec stack are still roadmap work.
+selected range before playback starts. GPU compositing, more transition kinds,
+audio crossfades, advanced colour, subtitles, proxy media, and a native codec
+stack are still roadmap work.
 Treat the current application as a working editing foundation rather than a
 finished production tool.
 
@@ -97,7 +100,9 @@ finished production tool.
   per-frame sidecar decoding. It is correct, observable, and cancellable, not
   yet the fastest path.
 - Effects are limited to the built-in opacity, brightness, saturation,
-  transform, and audio-gain definitions. Transitions are not implemented yet.
+  transform, and audio-gain definitions. The only transition is a video
+  cross dissolve; audio crossfades and other transition kinds are not
+  implemented yet.
 - The only tested export preset is H.264/AAC in MP4. The settings model already
   validates other container/codec combinations, but those paths need dedicated
   fixtures and regression tests.

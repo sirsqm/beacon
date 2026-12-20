@@ -12,6 +12,7 @@ use beacon_audio::MediaAudioSource;
 use beacon_command::{Command, CommandResult, Editor, EntityRef};
 use beacon_core::{
     AssetId, ClipId, Frame, FrameRate, MarkerId, Resolution, SampleRate, TimeRange, TrackId,
+    TransitionId,
 };
 use beacon_effects::{
     EffectInstance, EffectRegistry, KeyframeInterpolation, ParameterKind, ParameterValue,
@@ -26,7 +27,7 @@ use beacon_playback::{
 };
 use beacon_project::{Project, ProjectSettings};
 use beacon_render::{MediaFrameSource, PreviewQuality, RenderRequest, RgbaHistogram, plan_frame};
-use beacon_timeline::{Clip, MarkerColor, TrackKind};
+use beacon_timeline::{Clip, MarkerColor, TrackKind, TransitionKind};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke,
     StrokeKind, vec2,
@@ -34,12 +35,28 @@ use eframe::egui::{
 
 use crate::demo;
 use crate::theme::{self, ACCENT, GRID, TEXT, TEXT_DIM};
-use crate::timeline_view::{self, ClipDrag, TimelineAction};
+use crate::timeline_view::{self, ClipDrag, TimelineAction, TimelineSelection};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Selection {
     track_id: TrackId,
     clip_id: ClipId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TransitionSelection {
+    track_id: TrackId,
+    transition_id: TransitionId,
+}
+
+struct TransitionData {
+    track_id: TrackId,
+    transition_id: TransitionId,
+    kind: TransitionKind,
+    duration: Frame,
+    max_duration: Frame,
+    left_name: String,
+    right_name: String,
 }
 
 struct ClipData {
@@ -90,6 +107,7 @@ pub(crate) struct BeaconApp {
     playing: bool,
     looping: bool,
     selected: Option<Selection>,
+    selected_transition: Option<TransitionSelection>,
     clip_name_edit: Option<(ClipId, String)>,
     marker_name_edit: Option<(MarkerId, String)>,
     clipboard: Option<Clip>,
@@ -165,6 +183,7 @@ impl BeaconApp {
             playing: false,
             looping: false,
             selected: None,
+            selected_transition: None,
             clip_name_edit: None,
             marker_name_edit: None,
             clipboard: None,
@@ -231,6 +250,17 @@ impl BeaconApp {
                 .is_some_and(|(track, _)| track.id() == selection.track_id);
             if !still_exists {
                 self.selected = None;
+            }
+        }
+        if let Some(selection) = self.selected_transition {
+            let still_exists = self
+                .editor
+                .project()
+                .timeline()
+                .transition(selection.track_id, selection.transition_id)
+                .is_some();
+            if !still_exists {
+                self.selected_transition = None;
             }
         }
         if self.drag.is_some_and(|drag| {
@@ -328,6 +358,7 @@ impl BeaconApp {
             .unwrap_or(if forward { 0 } else { clips.len() - 1 });
         let (track_id, clip_id, start) = clips[target];
         self.selected = Some(Selection { track_id, clip_id });
+        self.selected_transition = None;
         self.playhead = start;
         self.status = if forward {
             "Selected next clip.".to_owned()
@@ -1397,6 +1428,13 @@ impl BeaconApp {
                 track_id: selection.track_id,
                 clip_id: selection.clip_id,
             });
+        } else if (delete || backspace)
+            && let Some(selection) = self.selected_transition
+        {
+            self.apply(Command::RemoveTransition {
+                track_id: selection.track_id,
+                transition_id: selection.transition_id,
+            });
         }
         if delete_range {
             self.ripple_delete_range();
@@ -1458,6 +1496,42 @@ impl BeaconApp {
             enabled: clip.enabled(),
             effects: clip.effects().to_vec(),
         })
+    }
+
+    fn selected_transition_data(&self) -> Option<TransitionData> {
+        let selection = self.selected_transition?;
+        let track = self.editor.project().timeline().track(selection.track_id)?;
+        let transition = track.transition(selection.transition_id)?;
+        let (left, right) = track.transition_clips(transition)?;
+        Some(TransitionData {
+            track_id: track.id(),
+            transition_id: transition.id(),
+            kind: transition.kind(),
+            duration: transition.duration(),
+            max_duration: left.range().duration().min(right.source_start()),
+            left_name: left.name().to_owned(),
+            right_name: right.name().to_owned(),
+        })
+    }
+
+    fn transition_candidate(&self, clip: &ClipData) -> Option<(ClipId, Frame, Frame)> {
+        let track = self.editor.project().timeline().track(clip.track_id)?;
+        if track.kind() != TrackKind::Video {
+            return None;
+        }
+        let right = track
+            .clips()
+            .iter()
+            .find(|candidate| candidate.range().start() == clip.range.end())?;
+        if track.transition_between(clip.clip_id, right.id()).is_some() {
+            return None;
+        }
+        let max_duration = clip.range.duration().min(right.source_start());
+        if max_duration < Frame::new(2) {
+            return None;
+        }
+        let duration = max_duration.min(Frame::new(12));
+        Some((right.id(), duration, max_duration))
     }
 
     fn add_asset_to_timeline(&mut self, asset: &MediaAsset) {
@@ -1861,6 +1935,40 @@ impl BeaconApp {
     fn inspector_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Inspector");
         ui.separator();
+        if let Some(data) = self.selected_transition_data() {
+            ui.heading("Transition");
+            ui.label(RichText::new(data.kind.label()).color(TEXT_DIM));
+            ui.label(format!("{} → {}", data.left_name, data.right_name));
+            ui.add_space(4.0);
+            let mut duration = data.duration.get();
+            let max = data.max_duration.get().max(2);
+            let response = ui.add(
+                egui::DragValue::new(&mut duration)
+                    .range(2..=max)
+                    .speed(1.0)
+                    .suffix(" frames"),
+            );
+            if response.changed() {
+                self.apply(Command::SetTransitionDuration {
+                    track_id: data.track_id,
+                    transition_id: data.transition_id,
+                    duration: Frame::new(duration),
+                });
+            }
+            ui.label(
+                RichText::new(format!("Maximum {} frames", data.max_duration.get()))
+                    .small()
+                    .color(TEXT_DIM),
+            );
+            ui.add_space(6.0);
+            if ui.button("Remove transition").clicked() {
+                self.apply(Command::RemoveTransition {
+                    track_id: data.track_id,
+                    transition_id: data.transition_id,
+                });
+            }
+            return;
+        }
         if let Some(data) = self.selected_clip_data() {
             let editing_name = self
                 .clip_name_edit
@@ -1932,6 +2040,22 @@ impl BeaconApp {
                     });
                 }
             });
+            if let Some((right_id, duration, max_duration)) = self.transition_candidate(&data)
+                && ui
+                    .button(format!("Add cross dissolve ({} frames)", duration.get()))
+                    .on_hover_text(format!(
+                        "Blend the outgoing clip into the next clip. Maximum {max_duration} frames."
+                    ))
+                    .clicked()
+            {
+                self.apply(Command::AddTransition {
+                    track_id: data.track_id,
+                    left_clip_id: data.clip_id,
+                    right_clip_id: right_id,
+                    duration,
+                    kind: TransitionKind::CrossDissolve,
+                });
+            }
             ui.horizontal(|ui| {
                 if ui.button("Duplicate").clicked() {
                     self.duplicate_selected();
@@ -2576,8 +2700,14 @@ impl BeaconApp {
             ui,
             self.editor.project(),
             self.playhead,
-            self.selected
-                .map(|selection| (selection.track_id, selection.clip_id)),
+            TimelineSelection {
+                clip: self
+                    .selected
+                    .map(|selection| (selection.track_id, selection.clip_id)),
+                transition: self
+                    .selected_transition
+                    .map(|selection| (selection.track_id, selection.transition_id)),
+            },
             self.zoom_px_per_second,
             self.drag,
             self.snap_enabled,
@@ -2599,6 +2729,22 @@ impl BeaconApp {
                 }
                 self.playhead = frame;
                 self.selected = Some(Selection { track_id, clip_id });
+                self.selected_transition = None;
+            },
+            Some(TimelineAction::SelectTransition {
+                track_id,
+                transition_id,
+                frame,
+            }) => {
+                if self.playing {
+                    self.stop_playback();
+                }
+                self.playhead = frame;
+                self.selected = None;
+                self.selected_transition = Some(TransitionSelection {
+                    track_id,
+                    transition_id,
+                });
             },
             Some(TimelineAction::BeginClipDrag(drag)) => {
                 if self.playing {
@@ -2608,6 +2754,7 @@ impl BeaconApp {
                     track_id: drag.track_id,
                     clip_id: drag.clip_id,
                 });
+                self.selected_transition = None;
                 self.drag = Some(drag);
             },
             Some(TimelineAction::MoveClip {
@@ -2836,6 +2983,91 @@ mod tests {
         assert_eq!(settings.frame_rate().fps(), 24.0);
         assert_eq!(settings.resolution().width(), 1280);
         assert_eq!(settings.sample_rate().get(), 44_100);
+    }
+
+    #[test]
+    fn transitions_can_be_created_and_selected() {
+        let mut project = Project::new("Transitions", ProjectSettings::default()).expect("project");
+        let asset = MediaAsset::new(
+            AssetId::new(),
+            "asset.mp4",
+            "media/asset.mp4",
+            MediaKind::Video,
+        )
+        .expect("asset")
+        .with_duration(Frame::new(300));
+        let asset_id = asset.id();
+        project.add_asset(asset).expect("asset");
+        let track = project.timeline().tracks()[0].id();
+        let mut app = BeaconApp::from_editor(Editor::new(project), None, None, None);
+        let left = app
+            .apply(Command::AddClip {
+                track_id: track,
+                asset_id,
+                name: "left".to_owned(),
+                start: Frame::ZERO,
+                duration: Frame::new(50),
+                source_start: Frame::ZERO,
+            })
+            .expect("left clip");
+        let EntityRef::Clip(left_id) = left.created[0] else {
+            panic!("expected left clip");
+        };
+        app.apply(Command::AddClip {
+            track_id: track,
+            asset_id,
+            name: "right".to_owned(),
+            start: Frame::new(50),
+            duration: Frame::new(50),
+            source_start: Frame::new(20),
+        });
+        app.selected = Some(Selection {
+            track_id: track,
+            clip_id: left_id,
+        });
+        let data = app.selected_clip_data().expect("selected clip");
+        let (right_id, duration, max_duration) = app
+            .transition_candidate(&data)
+            .expect("transition candidate");
+        assert_eq!(duration, Frame::new(12));
+        assert_eq!(max_duration, Frame::new(20));
+        app.apply(Command::AddTransition {
+            track_id: track,
+            left_clip_id: left_id,
+            right_clip_id: right_id,
+            duration,
+            kind: TransitionKind::CrossDissolve,
+        });
+        let transition_id = app
+            .editor
+            .project()
+            .timeline()
+            .tracks()
+            .iter()
+            .find(|candidate| candidate.id() == track)
+            .and_then(|track| track.transitions().first())
+            .expect("transition")
+            .id();
+        app.selected = None;
+        app.selected_transition = Some(TransitionSelection {
+            track_id: track,
+            transition_id,
+        });
+        let data = app.selected_transition_data().expect("transition data");
+        assert_eq!(data.duration, Frame::new(12));
+        assert_eq!(data.left_name, "left");
+        assert_eq!(data.right_name, "right");
+        app.apply(Command::SetTransitionDuration {
+            track_id: track,
+            transition_id,
+            duration: Frame::new(8),
+        });
+        assert_eq!(
+            app.selected_transition_data()
+                .expect("transition data")
+                .duration,
+            Frame::new(8)
+        );
     }
 
     #[test]

@@ -37,7 +37,7 @@ editing. Project open and save are session operations, not editing commands.
 
 | Tool | Purpose |
 | --- | --- |
-| `beacon_get_project` | Read-only snapshot of settings, tracks, clips, effects, media |
+| `beacon_get_project` | Read-only snapshot of settings, tracks, clips, transitions, effects, media |
 | `beacon_list_commands` | Discover supported command names |
 | `beacon_list_effects` | Discover built-in effect types, parameter ranges, and defaults |
 | `beacon_execute_command` | Apply one validated, undoable command |
@@ -78,6 +78,8 @@ the project and returns `{"valid": true, "result": …}` or
 `{"valid": false, "error": …}`, so an agent can check an edit before applying it.
 Effect keyframes are part of the project snapshot and are edited with
 `set_effect_keyframe`, `remove_effect_keyframe`, and `clear_effect_keyframes`.
+Track transitions are exposed in the same snapshot and edited with
+`add_transition`, `remove_transition`, and `set_transition_duration`.
 
 ## Why a command layer instead of UI automation
 

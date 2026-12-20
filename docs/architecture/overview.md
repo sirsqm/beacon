@@ -91,7 +91,8 @@ This gives the desktop shell, tests, and automation identical semantics.
 - `Frame` is an integer frame count.
 - `FrameRate` is a validated rational number, including NTSC rates.
 - `TimeRange` is half-open: `[start, start + duration)`.
-- `AssetId`, `ClipId`, `TrackId`, and `EffectId` are typed UUID newtypes.
+- `AssetId`, `ClipId`, `TrackId`, `EffectId`, and `TransitionId` are typed UUID
+  newtypes.
 
 Floating-point seconds are used only at playback, UI, and export boundaries.
 Editing decisions use frames.
@@ -103,15 +104,20 @@ Editing decisions use frames.
 - Clips have non-zero duration and non-empty names.
 - Locked tracks reject structural edits.
 - Effect IDs are unique within a clip.
+- Transitions only join adjacent clips on video tracks. Their duration fits the
+  outgoing clip and the incoming clip's source handles.
+- Structural edits prune transitions that no longer satisfy those conditions.
 - `Timeline::validate` checks invariants after deserialization.
 
 ## Render and audio boundary
 
 `beacon-render::plan_frame` converts the project at a frame into ordered video
-and audio layers, including source frame offsets and effect chains. `CpuCompositor`
-consumes a `FrameSource`, decodes each layer at the requested output resolution,
-applies opacity/brightness/saturation and affine transforms, and blends the
-layers bottom to top. `RgbaHistogram` derives scope counts from the finished
+and audio layers, including source frame offsets, layer opacity, and effect
+chains. Cross dissolves expand into two layers with complementary opacity. The
+incoming layer samples source handles before its timeline in point.
+`CpuCompositor` consumes a `FrameSource`, decodes each layer at the requested
+output resolution, applies layer and effect opacity, brightness/saturation, and
+affine transforms, then blends the layers bottom to top. `RgbaHistogram` derives scope counts from the finished
 frame. `MediaFrameSource` adapts a `MediaBackend` and the project media paths to
 that trait. A future GPU renderer can consume the same `RenderPlan`.
 

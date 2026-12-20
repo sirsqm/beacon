@@ -33,6 +33,15 @@ versioned and validated on load.
         "muted": false,
         "solo": false,
         "locked": false,
+        "transitions": [
+          {
+            "id": "9d0e1f2a-3b4c-5d6e-7f80-91a2b3c4d5e6",
+            "left_clip_id": "6b7d2f70-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+            "right_clip_id": "7c8e3a81-2b3c-4d5e-9f60-6b7c8d9e0f1a",
+            "duration": 12,
+            "kind": "cross_dissolve"
+          }
+        ],
         "clips": [
           {
             "id": "6b7d2f70-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
@@ -57,6 +66,15 @@ versioned and validated on load.
                 }
               }
             ]
+          },
+          {
+            "id": "7c8e3a81-2b3c-4d5e-9f60-6b7c8d9e0f1a",
+            "asset_id": "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+            "name": "Aurora continued",
+            "range": { "start": 150, "duration": 150 },
+            "source_start": 12,
+            "enabled": true,
+            "effects": []
           }
         ]
       }
@@ -121,6 +139,12 @@ JSON, while still supporting shared media elsewhere on disk.
 - The optional `in_point` and `out_point` frames define the work range. When
   both are present, the in point must be strictly before the out point. The
   range is half-open: it includes the in point and excludes the out point.
+- Transitions are stored per track and join adjacent clips on video tracks.
+  Their duration is at least two frames, fits the outgoing clip, and fits the
+  incoming clip's source handles.
+- Transition IDs are unique and a clip pair has at most one transition.
+- A track without a `transitions` field loads with no transitions, so older
+  projects remain readable.
 - Effect instance IDs are unique within a clip.
 - Effect keyframe frames are source-relative, strictly increasing within a
   parameter, and values conform to the parameter schema.

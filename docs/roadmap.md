@@ -46,7 +46,7 @@ preview frames; Phase 2 replaces them with composited playback.
 - [x] Mix at the device sample rate and channel count so source audio is
   converted during decode.
 - [x] Add motion/transform composition.
-- [ ] Add transitions.
+- [x] Add cross-dissolve transitions.
 - [x] Add a histogram scope and peak/RMS audio meters to the preview.
 - [ ] Add waveform, vectorscope, false-colour, and loudness (LUFS) scopes.
 
@@ -61,7 +61,7 @@ steps.
 - [x] Roll edits and ripple trimming.
 - [x] Slide edits with neighbouring edit-point adjustment.
 - [x] Effect keyframe animation with linear, hold, and ease interpolation.
-- [ ] Transitions.
+- [x] Cross-dissolve transitions with duration editing.
 - [x] Single-clip copy, cut, and paste with effects preserved.
 - [ ] Multi-selection.
 - [x] Track mute, solo, lock, and composite-order reordering.
@@ -125,8 +125,9 @@ workspace.
   context remains.
 - Multi-selection across clips and tracks, linked audio/video selection, sync
   locks, and track targeting.
-- Transitions with handles, duration editing, and constant-power audio
-  crossfades.
+- More transition kinds (dip to black, wipes, slides) and constant-power audio
+  crossfades. Video cross dissolves with source handles and duration editing
+  are implemented.
 - Nested sequences, compound clips, and sequence-in-sequence rendering.
 - Rate stretch, time remapping, reverse playback, and freeze frames.
 - Paste insert, overwrite mode, lift/extract, close-gap commands, and edit
@@ -149,7 +150,7 @@ workspace.
 - GPU renderer and CPU/GPU parity tests.
 - Keyframe value/velocity graphs and Bezier influence handles.
 - Effect presets, favourites, and a searchable effects browser.
-- Transition definitions and a transition renderer.
+- Additional transition definitions and renderers beyond cross dissolve.
 - Scopes: histogram is implemented; waveform, vectorscope, and false colour
   remain.
 

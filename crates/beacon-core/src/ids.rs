@@ -71,6 +71,11 @@ define_id! {
     MarkerId
 }
 
+define_id! {
+    /// Stable identifier for a transition between two adjacent clips.
+    TransitionId
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

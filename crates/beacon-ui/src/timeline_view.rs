@@ -1,6 +1,6 @@
 //! Interactive timeline painting and hit testing.
 
-use beacon_core::{ClipId, Frame, FrameRate, TimeRange, TrackId};
+use beacon_core::{ClipId, Frame, FrameRate, TimeRange, TrackId, TransitionId};
 use beacon_project::Project;
 use beacon_timeline::{Marker, MarkerColor, Track, TrackKind};
 use eframe::egui::{
@@ -30,6 +30,15 @@ pub(crate) struct ClipDrag {
     pub pointer_origin_frame: Frame,
 }
 
+/// Current clip and transition selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TimelineSelection {
+    /// Selected clip and owning track.
+    pub clip: Option<(TrackId, ClipId)>,
+    /// Selected transition and owning track.
+    pub transition: Option<(TrackId, TransitionId)>,
+}
+
 /// A user interaction produced by the timeline view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TimelineAction {
@@ -46,6 +55,15 @@ pub(crate) enum TimelineAction {
     },
     /// Start dragging a clip.
     BeginClipDrag(ClipDrag),
+    /// Select a transition.
+    SelectTransition {
+        /// Track containing the transition.
+        track_id: TrackId,
+        /// Selected transition.
+        transition_id: TransitionId,
+        /// Frame under the pointer.
+        frame: Frame,
+    },
     /// Finish dragging a clip at a new start frame.
     MoveClip {
         /// Track containing the clip.
@@ -74,7 +92,7 @@ struct TimelineGeometry {
     timeline_left: f32,
     pixels_per_second: f32,
     frame_rate: FrameRate,
-    selected: Option<(TrackId, ClipId)>,
+    selection: TimelineSelection,
 }
 
 /// Paints the timeline and returns any interaction.
@@ -82,7 +100,7 @@ pub(crate) fn show(
     ui: &mut egui::Ui,
     project: &Project,
     playhead: Frame,
-    selected: Option<(TrackId, ClipId)>,
+    selection: TimelineSelection,
     pixels_per_second: f32,
     drag: Option<ClipDrag>,
     snap_enabled: bool,
@@ -110,7 +128,7 @@ pub(crate) fn show(
                 timeline_left: response.rect.left() + LABEL_WIDTH,
                 pixels_per_second,
                 frame_rate,
-                selected,
+                selection,
             };
             painter.rect_filled(geometry.rect, CornerRadius::ZERO, TIMELINE_BG);
 
@@ -120,6 +138,7 @@ pub(crate) fn show(
             }
             for (index, track) in tracks.iter().enumerate() {
                 paint_track(&painter, geometry, index, track);
+                paint_transitions(&painter, geometry, index, track);
             }
             paint_markers(&painter, geometry, project.timeline().markers());
             if let Some(range) = project.timeline().work_range() {
@@ -193,6 +212,14 @@ pub(crate) fn show(
                     if let Some(marker) = marker_at(pointer, project.timeline().markers(), geometry)
                     {
                         action = Some(TimelineAction::Scrub(marker.frame()));
+                    } else if let Some((track_id, transition_id)) =
+                        transition_at(tracks, pointer, geometry)
+                    {
+                        action = Some(TimelineAction::SelectTransition {
+                            track_id,
+                            transition_id,
+                            frame,
+                        });
                     } else {
                         action = clip_at(tracks, pointer, geometry)
                             .map(|(track_id, clip_id)| TimelineAction::Select {
@@ -560,7 +587,7 @@ fn paint_track(painter: &egui::Painter, geometry: TimelineGeometry, index: usize
             clip_color.gamma_multiply(0.38)
         };
         painter.rect_filled(clip_rect, CornerRadius::same(4), fill);
-        if geometry.selected == Some((track.id(), clip.id())) {
+        if geometry.selection.clip == Some((track.id(), clip.id())) {
             painter.rect_stroke(
                 clip_rect,
                 CornerRadius::same(4),
@@ -597,6 +624,82 @@ fn paint_track(painter: &egui::Painter, geometry: TimelineGeometry, index: usize
             }
         }
     }
+}
+
+fn paint_transitions(
+    painter: &egui::Painter,
+    geometry: TimelineGeometry,
+    index: usize,
+    track: &Track,
+) {
+    let row_top = geometry.rect.top() + RULER_HEIGHT + index as f32 * TRACK_HEIGHT;
+    for transition in track.transitions() {
+        let Some((left, right)) = track.transition_clips(transition) else {
+            continue;
+        };
+        let Some(window) = transition.window(left, right) else {
+            continue;
+        };
+        let start = frame_x(window.start(), geometry);
+        let end = frame_x(window.end(), geometry);
+        let rect = Rect::from_min_max(
+            pos2(start, row_top + 17.0),
+            pos2(end.max(start + 6.0), row_top + TRACK_HEIGHT - 17.0),
+        );
+        let selected = geometry.selection.transition == Some((track.id(), transition.id()));
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(3),
+            Color32::from_rgb(238, 166, 72).gamma_multiply(0.82),
+        );
+        if selected {
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(3),
+                Stroke::new(2.0, Color32::WHITE),
+                StrokeKind::Inside,
+            );
+        }
+        let label = if rect.width() >= 54.0 {
+            transition.kind().label()
+        } else {
+            "×"
+        };
+        painter.with_clip_rect(rect.shrink(2.0)).text(
+            pos2(rect.center().x, rect.center().y),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(9.0),
+            Color32::from_rgb(32, 22, 8),
+        );
+    }
+}
+
+fn transition_at(
+    tracks: &[Track],
+    pointer: egui::Pos2,
+    geometry: TimelineGeometry,
+) -> Option<(TrackId, TransitionId)> {
+    for (index, track) in tracks.iter().enumerate() {
+        let row_top = geometry.rect.top() + RULER_HEIGHT + index as f32 * TRACK_HEIGHT;
+        if pointer.y < row_top || pointer.y >= row_top + TRACK_HEIGHT {
+            continue;
+        }
+        for transition in track.transitions() {
+            let Some((left, right)) = track.transition_clips(transition) else {
+                continue;
+            };
+            let Some(window) = transition.window(left, right) else {
+                continue;
+            };
+            let start = frame_x(window.start(), geometry);
+            let end = frame_x(window.end(), geometry).max(start + 6.0);
+            if pointer.x >= start && pointer.x <= end {
+                return Some((track.id(), transition.id()));
+            }
+        }
+    }
+    None
 }
 
 fn paint_playhead(painter: &egui::Painter, geometry: TimelineGeometry, playhead: Frame) {
