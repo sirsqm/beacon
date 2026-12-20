@@ -30,6 +30,7 @@ Start here if you are new to the repository.
 - [ADR 0011](adr/0011-audio-master-motion-scopes.md) — audio-master playback, device-format mixing, motion transforms, and preview scopes.
 - [ADR 0012](adr/0012-transitions.md) — video and audio transitions as edit-point effects.
 - [ADR 0013](adr/0013-streaming-video-decode.md) — streaming video decode through the media backend.
+- [ADR 0014](adr/0014-export-queue.md) — in-memory export queue with retry and history.
 
 ## Planning
 

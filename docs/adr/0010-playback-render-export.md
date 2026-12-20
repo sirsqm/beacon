@@ -2,8 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-12-13
-- Revised by: [ADR 0011](0011-audio-master-motion-scopes.md) (audio-master playback and device-format mixing)
-  and [ADR 0013](0013-streaming-video-decode.md) (sequential sidecar streaming)
+- Revised by: [ADR 0011](0011-audio-master-motion-scopes.md) (audio-master playback and device-format mixing),
+  [ADR 0013](0013-streaming-video-decode.md) (sequential sidecar streaming), and
+  [ADR 0014](0014-export-queue.md) (in-memory export queue)
 
 ## Context
 

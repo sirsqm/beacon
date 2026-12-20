@@ -173,16 +173,19 @@ handles.
 
 ## Export boundary
 
-`beacon-export` defines validated container/codec settings, presets, and an
-explicit export job state machine. `export_project` renders the selected range
-with `CpuCompositor`, mixes audio with `mix_timeline`, and streams both to an
-FFmpeg child process. Video is written as raw RGBA to standard input; audio is
-written as interleaved f32 PCM to a temporary file. FFmpeg writes to a temporary
-sibling of the destination, which is renamed into place only after a successful
-encode, so a failed or cancelled job does not leave a partial output that looks
-finished. The runner reports progress, honours a cancellation flag, and returns
-a structured report. The UI runs it on a background thread and polls progress
-events.
+`beacon-export` defines validated container/codec settings, presets, an explicit
+export job state machine, and an in-memory queue with one active job. The UI
+snapshots the project when a job is enqueued, so editing the live document while
+a job waits cannot change that job's output. `export_project` renders the
+selected range with `CpuCompositor`, mixes audio with `mix_timeline`, and
+streams both to an FFmpeg child process. Video is written as raw RGBA to
+standard input; audio is written as interleaved f32 PCM to a temporary file.
+FFmpeg writes to a temporary sibling of the destination, which is renamed into
+place only after a successful encode, so a failed or cancelled job does not
+leave a partial output that looks finished. The runner reports progress, honours
+a cancellation flag, and returns a structured report. The UI runs one job at a
+time on a background thread, polls progress events tagged with the job
+identifier, and advances the queue when the active job finishes.
 
 The default preset is H.264/AAC MP4. The settings model already describes other
 codecs and containers, but each additional path needs an explicit fixture and
@@ -192,8 +195,8 @@ regression test before it is considered supported.
 
 The application layer owns the project document on the UI thread. Media work
 runs through a bounded worker, preview compositing through `RenderWorker`, and
-export through a dedicated background thread. These rules keep the boundary
-predictable:
+export through a dedicated background thread, with one active export job from
+the in-memory queue. These rules keep the boundary predictable:
 
 - The project document remains owned by one thread or actor.
 - Media decoding, rendering, and encoding run on worker threads and communicate

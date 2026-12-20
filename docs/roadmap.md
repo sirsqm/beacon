@@ -79,7 +79,7 @@ performance steps.
 - [x] Run export on a background thread so editing stays responsive.
 - [x] Validate container/codec combinations before starting.
 - [x] Add regression tests with short generated fixtures, including audio muxing.
-- [ ] Add an export queue with per-job state, retry, and history.
+- [x] Add an export queue with per-job state, retry, and history.
 - [ ] Add dedicated fixtures for H.265, VP9, AV1, ProRes, Opus, FLAC, and PCM.
 - [ ] Add image-sequence, animated GIF, and audio-only export destinations.
 - [ ] Add hardware encoders (NVENC, VideoToolbox, VA-API) behind explicit opt-in.
@@ -181,7 +181,8 @@ workspace.
 
 ### Export and delivery
 
-- Export queue, job history, retry, and per-job logs.
+- Export queue, job history, and retry are implemented; per-job logs and queue
+  persistence remain.
 - Presets for YouTube, Vimeo, social formats, and audio-only delivery.
 - Hardware encoding and codec/container fixture coverage.
 - Image sequences, GIF, WAV, and separate video/audio outputs.

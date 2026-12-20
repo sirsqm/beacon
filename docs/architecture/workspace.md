@@ -88,10 +88,12 @@ real-time policy out of the UI and out of the domain model.
 ### `beacon-export`
 
 `Container`, `VideoCodec`, `AudioCodec`, `ExportSettings`, `ExportPreset`,
-`ExportJob` with a validated state machine, and `export_project`. The runner
-composites frames, mixes audio, writes raw inputs to FFmpeg, reports progress,
-and supports cancellation. The default supported preset is H.264/AAC MP4; other
-settings are modelled and validated but require dedicated regression fixtures.
+`ExportJob` with a validated state machine, `ExportQueue` for ordered jobs with
+retry and history, and `export_project`. The runner composites frames, mixes
+audio, writes raw inputs to FFmpeg, reports progress, and supports cancellation.
+The queue allows one active job at a time; the UI owns the project snapshot for
+each queued job. The default supported preset is H.264/AAC MP4; other settings
+are modelled and validated but require dedicated regression fixtures.
 
 ### `beacon-command`
 

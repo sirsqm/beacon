@@ -28,9 +28,10 @@ Each crate contains focused unit tests next to the code:
   re-anchoring, audio-clock latency compensation and looping, meter snapshots,
   and the single-slot preview worker. Device output is exercised manually
   because CI has no audio device.
-- `beacon-export`: preset compatibility, job state transitions, frame-rate
-  validation, cancellation, and FFmpeg export of generated video-only and
-  video-plus-audio fixtures.
+- `beacon-export`: preset compatibility, job state transitions, queue ordering,
+  one-active-job enforcement, retry, history clearing, frame-rate validation,
+  cancellation, and FFmpeg export of generated video-only and video-plus-audio
+  fixtures.
 - `beacon-command`: command serialization, slide/slip/roll/ripple semantics,
   undo/redo, and atomic failures.
 - `beacon-ai`: catalog shape, snapshots, tool dispatch, effect discovery,

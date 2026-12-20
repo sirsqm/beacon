@@ -15,8 +15,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+mod queue;
 mod runner;
 
+pub use queue::ExportQueue;
 pub use runner::{ExportReport, ExportRunError, export_project};
 
 /// Container format for an export.
@@ -483,6 +485,20 @@ impl ExportJob {
         Ok(())
     }
 
+    /// Returns a failed or cancelled job to the queue.
+    pub fn retry(&mut self) -> Result<(), ExportError> {
+        match self.state {
+            ExportState::Failed { .. } | ExportState::Cancelled => {
+                self.state = ExportState::Queued;
+                Ok(())
+            },
+            _ => Err(ExportError::InvalidTransition {
+                from: self.state.to_string(),
+                action: "retry".to_owned(),
+            }),
+        }
+    }
+
     fn transition_from_queued(&mut self, next: ExportState) -> Result<(), ExportError> {
         if matches!(self.state, ExportState::Queued) {
             self.state = next;
@@ -514,6 +530,12 @@ pub enum ExportError {
         /// Requested action.
         action: String,
     },
+    /// The job identifier is not present in the queue.
+    #[error("export job {0} was not found")]
+    JobNotFound(ExportJobId),
+    /// Another export job is already active.
+    #[error("export job {0} is already active")]
+    JobActive(ExportJobId),
 }
 
 #[cfg(test)]

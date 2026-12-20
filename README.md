@@ -55,7 +55,8 @@ kinds, advanced colour, and a native codec stack remain roadmap work.
 - Timeline audio mixing with track mute/solo, clip gain, constant-power audio
   crossfades, and device output through `cpal`, mixed at the device's native
   sample rate and channel count.
-- Background H.264/AAC MP4 export through FFmpeg with progress and cancellation.
+- Background H.264/AAC MP4 export through FFmpeg with an export queue,
+  per-job state, retry, history, progress, and cancellation.
 - Native open/save/import/export file dialogs.
 - A native desktop shell built with `eframe`/`egui` and `wgpu`:
   media bin with thumbnails, waveforms, and unused-asset removal; composited
@@ -152,7 +153,7 @@ on the UI, and the UI does not own editing state. Every editing mutation is a
 | `beacon-project` | Project settings, document model, versioned JSON persistence |
 | `beacon-render` | Frame planning, preview quality, CPU compositor, transforms, histogram, streaming frame source |
 | `beacon-playback` | Audio-master playback clock, asynchronous preview renderer, `cpal` audio output, meters |
-| `beacon-export` | Export presets, validation, FFmpeg export runner, job lifecycle |
+| `beacon-export` | Export presets, validation, FFmpeg export runner, queue, job lifecycle |
 | `beacon-command` | Serializable editing commands, results, undo/redo editor |
 | `beacon-ai` | MCP tool catalog, project snapshots, JSON command bridge |
 | `beacon-mcp` | Standalone MCP stdio server with project open/save tools |
@@ -295,6 +296,9 @@ project open and save are session operations. See
 - [Roadmap](docs/roadmap.md)
 - [ADR 0010: playback, compositing, audio, and export](docs/adr/0010-playback-render-export.md)
 - [ADR 0011: audio-master playback, motion, and scopes](docs/adr/0011-audio-master-motion-scopes.md)
+- [ADR 0012: video and audio transitions](docs/adr/0012-transitions.md)
+- [ADR 0013: streaming video decode](docs/adr/0013-streaming-video-decode.md)
+- [ADR 0014: export queue](docs/adr/0014-export-queue.md)
 
 ## Contributing
 

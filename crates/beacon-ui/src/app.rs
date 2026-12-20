@@ -17,7 +17,9 @@ use beacon_core::{
 use beacon_effects::{
     EffectInstance, EffectRegistry, KeyframeInterpolation, ParameterKind, ParameterValue,
 };
-use beacon_export::{ExportPreset, ExportReport, ExportRunError, export_project};
+use beacon_export::{
+    ExportJobId, ExportPreset, ExportQueue, ExportReport, ExportRunError, export_project,
+};
 use beacon_media::{
     FfmpegSidecar, MediaAsset, MediaBackend, MediaEvent, MediaJob, MediaKind, MediaWorker,
     WaveformPeaks,
@@ -84,8 +86,14 @@ struct PendingImport {
 }
 
 enum ExportEvent {
-    Progress(f32),
-    Finished(Result<ExportReport, ExportRunError>),
+    Progress {
+        job_id: ExportJobId,
+        progress: f32,
+    },
+    Finished {
+        job_id: ExportJobId,
+        result: Result<ExportReport, ExportRunError>,
+    },
 }
 
 /// The Beacon desktop application.
@@ -104,9 +112,11 @@ pub(crate) struct BeaconApp {
     audio_output: Option<AudioOutput>,
     audio_levels: AudioLevels,
     histogram: Option<RgbaHistogram>,
+    export_queue: ExportQueue,
+    export_projects: HashMap<ExportJobId, Project>,
+    export_queue_open: bool,
     export_rx: Option<Receiver<ExportEvent>>,
     export_cancel: Option<Arc<AtomicBool>>,
-    export_progress: Option<f32>,
     pending_imports: HashMap<AssetId, PendingImport>,
     thumbnails: HashMap<AssetId, egui::TextureHandle>,
     waveforms: HashMap<AssetId, WaveformPeaks>,
@@ -180,9 +190,11 @@ impl BeaconApp {
             audio_output: None,
             audio_levels: AudioLevels::default(),
             histogram: None,
+            export_queue: ExportQueue::new(),
+            export_projects: HashMap::new(),
+            export_queue_open: false,
             export_rx: None,
             export_cancel: None,
-            export_progress: None,
             pending_imports: HashMap::new(),
             thumbnails: HashMap::new(),
             waveforms: HashMap::new(),
@@ -646,12 +658,7 @@ impl BeaconApp {
     }
 
     fn media_paths(&self) -> HashMap<AssetId, PathBuf> {
-        self.editor
-            .project()
-            .media()
-            .iter()
-            .map(|asset| (asset.id(), asset.path().to_path_buf()))
-            .collect()
+        media_paths_for(self.editor.project())
     }
 
     fn has_audio_tracks(&self) -> bool {
@@ -794,6 +801,7 @@ impl BeaconApp {
     }
 
     fn poll_export(&mut self, ctx: &egui::Context) {
+        let active_id = self.export_queue.active_id();
         let mut events = Vec::new();
         let mut disconnected = false;
         if let Some(rx) = &self.export_rx {
@@ -810,13 +818,16 @@ impl BeaconApp {
         }
         for event in events {
             match event {
-                ExportEvent::Progress(progress) => self.export_progress = Some(progress),
-                ExportEvent::Finished(result) => {
+                ExportEvent::Progress { job_id, progress } => {
+                    let _ = self.export_queue.set_progress(job_id, progress);
+                },
+                ExportEvent::Finished { job_id, result } => {
                     self.export_rx = None;
                     self.export_cancel = None;
-                    self.export_progress = None;
                     match result {
                         Ok(report) => {
+                            let _ = self.export_queue.complete(job_id);
+                            self.export_projects.remove(&job_id);
                             self.status = format!(
                                 "Exported {} frames to {}",
                                 report.frames,
@@ -825,18 +836,28 @@ impl BeaconApp {
                             self.error = None;
                         },
                         Err(ExportRunError::Cancelled) => {
+                            let _ = self.export_queue.cancel(job_id);
                             self.status = "Export cancelled.".to_owned();
                         },
-                        Err(error) => self.error = Some(format!("Export failed: {error}")),
+                        Err(error) => {
+                            let _ = self.export_queue.fail(job_id, error.to_string());
+                            self.error = Some(format!("Export failed: {error}"));
+                        },
                     }
+                    self.start_next_export();
                 },
             }
         }
         if disconnected && self.export_rx.is_some() {
+            if let Some(job_id) = active_id {
+                let _ = self
+                    .export_queue
+                    .fail(job_id, "the export worker stopped unexpectedly");
+            }
             self.export_rx = None;
             self.export_cancel = None;
-            self.export_progress = None;
             self.error = Some("Export failed: the export worker stopped unexpectedly".to_owned());
+            self.start_next_export();
         }
         if self.export_rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -844,14 +865,10 @@ impl BeaconApp {
     }
 
     fn start_export(&mut self) {
-        if self.export_rx.is_some() {
-            self.status = "An export is already running.".to_owned();
-            return;
-        }
-        let Some(backend) = self.backend.clone() else {
+        if self.backend.is_none() {
             self.error = Some("The FFmpeg backend is unavailable.".to_owned());
             return;
-        };
+        }
         let default_name = self
             .project_path
             .as_ref()
@@ -871,7 +888,6 @@ impl BeaconApp {
         if output.extension().is_none() {
             output.set_extension("mp4");
         }
-        self.stop_playback();
         let settings = match ExportPreset::h264_source(self.editor.project()) {
             Ok(preset) => preset.settings,
             Err(error) => {
@@ -879,8 +895,51 @@ impl BeaconApp {
                 return;
             },
         };
-        let project = self.editor.project().clone();
-        let paths = self.media_paths();
+        let job_id = match self.export_queue.enqueue(output.clone(), settings) {
+            Ok(id) => id,
+            Err(error) => {
+                self.error = Some(format!("Export queue: {error}"));
+                return;
+            },
+        };
+        self.export_projects
+            .insert(job_id, self.editor.project().clone());
+        self.export_queue_open = true;
+        self.status = format!("Queued export to {}", output.display());
+        self.error = None;
+        self.start_next_export();
+    }
+
+    fn start_next_export(&mut self) {
+        if self.export_rx.is_some() {
+            return;
+        }
+        let Some(job) = self.export_queue.next_queued().cloned() else {
+            return;
+        };
+        let job_id = job.id();
+        let Some(project) = self.export_projects.get(&job_id).cloned() else {
+            let _ = self
+                .export_queue
+                .fail(job_id, "the project snapshot is missing");
+            self.error = Some("Export failed: the project snapshot is missing.".to_owned());
+            return;
+        };
+        let Some(backend) = self.backend.clone() else {
+            let _ = self
+                .export_queue
+                .fail(job_id, "the FFmpeg backend is unavailable");
+            self.error = Some("The FFmpeg backend is unavailable.".to_owned());
+            return;
+        };
+        if let Err(error) = self.export_queue.start(job_id) {
+            self.error = Some(format!("Export queue: {error}"));
+            return;
+        }
+        self.stop_playback();
+        let output = job.output().to_path_buf();
+        let settings = job.settings();
+        let paths = media_paths_for(&project);
         let cancel = Arc::new(AtomicBool::new(false));
         let thread_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
@@ -892,7 +951,10 @@ impl BeaconApp {
                 let audio_source = MediaAudioSource::new(backend, paths);
                 let progress_tx = tx.clone();
                 let mut progress = move |value| {
-                    let _ = progress_tx.send(ExportEvent::Progress(value));
+                    let _ = progress_tx.send(ExportEvent::Progress {
+                        job_id,
+                        progress: value,
+                    });
                 };
                 let result = export_project(
                     &project,
@@ -903,17 +965,21 @@ impl BeaconApp {
                     &mut progress,
                     &thread_cancel,
                 );
-                let _ = tx.send(ExportEvent::Finished(result));
+                let _ = tx.send(ExportEvent::Finished { job_id, result });
             });
         match spawned {
             Ok(_) => {
                 self.export_rx = Some(rx);
                 self.export_cancel = Some(cancel);
-                self.export_progress = Some(0.0);
                 self.error = None;
                 self.status = format!("Exporting to {}", output.display());
             },
-            Err(error) => self.error = Some(format!("Failed to start export: {error}")),
+            Err(error) => {
+                let _ = self
+                    .export_queue
+                    .fail(job_id, format!("failed to start export worker: {error}"));
+                self.error = Some(format!("Failed to start export: {error}"));
+            },
         }
     }
 
@@ -922,6 +988,117 @@ impl BeaconApp {
             cancel.store(true, Ordering::Relaxed);
             self.status = "Cancelling export…".to_owned();
         }
+    }
+
+    fn export_queue_window(&mut self, ctx: &egui::Context) {
+        if !self.export_queue_open {
+            return;
+        }
+        let mut open = self.export_queue_open;
+        egui::Window::new("Export queue")
+            .open(&mut open)
+            .default_width(540.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "{} pending · {} finished",
+                        self.export_queue.pending_count(),
+                        self.export_queue.finished_count()
+                    ));
+                    if ui
+                        .add_enabled(
+                            self.export_queue.finished_count() > 0,
+                            egui::Button::new("Clear finished"),
+                        )
+                        .clicked()
+                    {
+                        for id in self.export_queue.clear_finished() {
+                            self.export_projects.remove(&id);
+                        }
+                    }
+                });
+                ui.separator();
+                if self.export_queue.jobs().is_empty() {
+                    ui.label(RichText::new("No exports queued.").color(TEXT_DIM));
+                    return;
+                }
+                let active = self.export_queue.active_id();
+                let jobs = self
+                    .export_queue
+                    .jobs()
+                    .iter()
+                    .rev()
+                    .map(|job| (job.id(), job.output().to_path_buf(), job.state().clone()))
+                    .collect::<Vec<_>>();
+                for (id, output, state) in jobs {
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            let short = id.to_string();
+                            ui.label(
+                                RichText::new(&short[..short.len().min(8)])
+                                    .monospace()
+                                    .small()
+                                    .color(TEXT_DIM),
+                            );
+                            ui.label(
+                                output
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or("export"),
+                            );
+                            ui.label(
+                                RichText::new(export_state_label(&state))
+                                    .color(export_state_color(&state)),
+                            );
+                        });
+                        match &state {
+                            beacon_export::ExportState::Running { progress } => {
+                                ui.add(
+                                    egui::ProgressBar::new(*progress)
+                                        .show_percentage()
+                                        .desired_width(360.0),
+                                );
+                                if active == Some(id) && ui.button("Cancel export").clicked() {
+                                    self.cancel_export();
+                                }
+                            },
+                            beacon_export::ExportState::Queued => {
+                                if ui.button("Cancel").clicked() {
+                                    let _ = self.export_queue.cancel(id);
+                                }
+                            },
+                            beacon_export::ExportState::Failed { message } => {
+                                ui.label(RichText::new(message).small().color(TEXT_DIM));
+                                if ui.button("Retry").clicked() {
+                                    let _ = self.export_queue.retry(id);
+                                    self.start_next_export();
+                                }
+                            },
+                            beacon_export::ExportState::Cancelled => {
+                                if ui.button("Retry").clicked() {
+                                    let _ = self.export_queue.retry(id);
+                                    self.start_next_export();
+                                }
+                            },
+                            beacon_export::ExportState::Completed { output } => {
+                                ui.label(
+                                    RichText::new(output.display().to_string())
+                                        .small()
+                                        .color(TEXT_DIM),
+                                );
+                            },
+                        }
+                        if state.is_finished()
+                            && active != Some(id)
+                            && ui.button("Remove").clicked()
+                            && self.export_queue.remove(id).is_ok()
+                        {
+                            self.export_projects.remove(&id);
+                        }
+                    });
+                }
+            });
+        self.export_queue_open = open;
     }
 
     fn new_project(&mut self) {
@@ -1617,19 +1794,30 @@ impl BeaconApp {
             if ui.button("Save as").clicked() {
                 self.save_project_as();
             }
-            if self.export_rx.is_some() {
+            let active_progress = self.export_queue.active().map(|job| job.state().progress());
+            let export_label = if active_progress.is_some() {
+                "Add export…"
+            } else {
+                "Export…"
+            };
+            if ui.button(export_label).clicked() {
+                self.start_export();
+            }
+            if active_progress.is_some() {
                 if ui.button("Cancel export").clicked() {
                     self.cancel_export();
                 }
-                if let Some(progress) = self.export_progress {
+                if let Some(progress) = active_progress {
                     ui.label(
                         RichText::new(format!("Export {:.0}%", progress * 100.0))
                             .small()
                             .color(TEXT_DIM),
                     );
                 }
-            } else if ui.button("Export…").clicked() {
-                self.start_export();
+            }
+            let pending = self.export_queue.pending_count();
+            if ui.button(format!("Queue ({pending})")).clicked() {
+                self.export_queue_open = true;
             }
             ui.separator();
             let can_undo = self.editor.can_undo();
@@ -2926,6 +3114,33 @@ fn paint_waveform(ui: &mut egui::Ui, peaks: &[f32]) {
     }
 }
 
+fn media_paths_for(project: &Project) -> HashMap<AssetId, PathBuf> {
+    project
+        .media()
+        .iter()
+        .map(|asset| (asset.id(), asset.path().to_path_buf()))
+        .collect()
+}
+
+fn export_state_label(state: &beacon_export::ExportState) -> &'static str {
+    match state {
+        beacon_export::ExportState::Queued => "queued",
+        beacon_export::ExportState::Running { .. } => "running",
+        beacon_export::ExportState::Completed { .. } => "completed",
+        beacon_export::ExportState::Failed { .. } => "failed",
+        beacon_export::ExportState::Cancelled => "cancelled",
+    }
+}
+
+fn export_state_color(state: &beacon_export::ExportState) -> Color32 {
+    match state {
+        beacon_export::ExportState::Completed { .. } => Color32::from_rgb(96, 220, 128),
+        beacon_export::ExportState::Failed { .. } => Color32::from_rgb(255, 96, 96),
+        beacon_export::ExportState::Running { .. } => ACCENT,
+        _ => TEXT_DIM,
+    }
+}
+
 impl Drop for BeaconApp {
     fn drop(&mut self) {
         self.stop_playback();
@@ -2966,6 +3181,7 @@ impl eframe::App for BeaconApp {
             .min_size(180.0)
             .show(ui, |ui| self.timeline_panel(ui));
         egui::CentralPanel::default().show(ui, |ui| self.preview_panel(ui));
+        self.export_queue_window(ui.ctx());
         self.handle_shortcuts(ui.ctx());
     }
 }
@@ -3539,5 +3755,25 @@ mod tests {
                 .is_none()
         );
         assert!(app.selected.is_none());
+    }
+
+    #[test]
+    fn export_queue_marks_jobs_failed_without_a_backend() {
+        let mut app = test_app();
+        let settings = ExportPreset::h264_source(app.editor.project())
+            .expect("preset")
+            .settings;
+        let job_id = app
+            .export_queue
+            .enqueue("queued-export.mp4", settings)
+            .expect("enqueue");
+        app.export_projects
+            .insert(job_id, app.editor.project().clone());
+        app.start_next_export();
+        assert!(app.export_queue.active_id().is_none());
+        assert!(matches!(
+            app.export_queue.job(job_id).expect("job").state(),
+            beacon_export::ExportState::Failed { .. }
+        ));
     }
 }
