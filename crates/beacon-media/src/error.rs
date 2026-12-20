@@ -58,6 +58,9 @@ pub enum MediaError {
     /// The backend returned malformed or inconsistent data.
     #[error("invalid media data: {0}")]
     InvalidMedia(String),
+    /// The backend does not implement sequential video decoding.
+    #[error("the media backend does not support streaming video decode")]
+    StreamingUnavailable,
     /// The background worker is no longer accepting jobs.
     #[error("media worker is closed")]
     WorkerClosed,

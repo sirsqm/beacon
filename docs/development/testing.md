@@ -14,14 +14,16 @@ Each crate contains focused unit tests next to the code:
 - `beacon-media`: library identity and removal rules, metadata validation,
   FFmpeg JSON parsing, and sidecar integration tests with generated fixtures.
 - `beacon-audio`: interleaved buffer validation, gain, offset mixing, timeline
-  placement, mute/solo filtering, and `audio-gain` evaluation.
+  placement, mute/solo filtering, `audio-gain` evaluation, and constant-power
+  audio crossfade envelopes.
 - `beacon-timeline`: overlap rejection, move/split/trim/roll/ripple/slip/slide,
-  locks, and validation.
-- `beacon-project`: JSON round trips, schema rejection, save/load, relative
-  media path rewriting and resolution.
+  locks, transition kind and handle validation, transition pruning, and
+  timeline validation.
+- `beacon-project`: JSON round trips including audio transitions, schema
+  rejection, save/load, relative media path rewriting and resolution.
 - `beacon-render`: source-frame mapping, mute/disable filtering, preview scale,
-  layer blending, opacity/brightness/saturation/transform composition, and
-  histogram scope counts.
+  layer blending, opacity/brightness/saturation/transform composition,
+  streaming decoder selection, and histogram scope counts.
 - `beacon-playback`: wall-clock advancement, work-range bounds, looping, clock
   re-anchoring, audio-clock latency compensation and looping, meter snapshots,
   and the single-slot preview worker. Device output is exercised manually
@@ -44,16 +46,18 @@ reload it.
 
 `beacon-media/tests/ffmpeg_backend.rs` generates short fixtures with FFmpeg and
 covers probing, thumbnail RGBA output, scaled and letterboxed frame decode,
-target-format audio range decode, preview-frame worker events, waveform peaks,
-corrupt input, asset construction, and background worker execution. The tests
-skip with an explanatory message when `ffmpeg` or `ffprobe` is unavailable.
+sequential streaming decode with seeking, still-image streaming fallback,
+target-format audio range decode,
+preview-frame worker events, waveform peaks, corrupt input, asset construction,
+and background worker execution. The tests skip with an explanatory message when
+`ffmpeg` or `ffprobe` is unavailable.
 
 `beacon-export` tests also generate short fixtures. They assert that a real MP4
 is produced, that a video-plus-audio export contains both stream types when
 `ffprobe` is available, and that cancellation or invalid settings never leave a
 misleading output file. `tests/real_media_export.rs` exercises the full path:
-probe a generated file, build a project, decode through `MediaFrameSource`,
-mix through `MediaAudioSource`, composite, and encode with FFmpeg.
+probe a generated file, build a project, stream through `MediaFrameSource`, mix
+through `MediaAudioSource`, composite, and encode with FFmpeg.
 
 ### UI tests
 

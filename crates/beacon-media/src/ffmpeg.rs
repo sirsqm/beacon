@@ -2,20 +2,21 @@
 //!
 //! The backend invokes `ffprobe` and `ffmpeg` as child processes. This keeps the
 //! Rust crates free of C build dependencies and unsafe FFI while providing broad
-//! codec coverage for import, thumbnails, and waveform analysis. Real-time
-//! playback will eventually use FFmpeg bindings behind the same traits.
+//! codec coverage for import, thumbnails, and waveform analysis. Sequential
+//! video frames use a long-lived child process. Lower-latency playback will
+//! eventually use FFmpeg bindings behind the same traits.
 
 use std::ffi::OsString;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
 
 use beacon_core::{Frame, FrameRate, Resolution, SampleRate, TimeRange};
 use serde::Deserialize;
 
 use crate::{
     AudioBlock, AudioDecoder, AudioProperties, DecodedFrame, MediaBackend, MediaError, MediaInfo,
-    MediaKind, MediaProbe, Thumbnail, VideoDecoder, WaveformPeaks,
+    MediaKind, MediaProbe, StreamingVideoDecoder, Thumbnail, VideoDecoder, WaveformPeaks,
 };
 
 const WAVEFORM_SAMPLE_RATE: u32 = 8_000;
@@ -396,6 +397,29 @@ impl MediaBackend for FfmpegSidecar {
         }))
     }
 
+    fn open_video_stream(
+        &self,
+        path: &Path,
+        resolution: Resolution,
+        frame_rate: FrameRate,
+        start_frame: Frame,
+    ) -> Result<Box<dyn StreamingVideoDecoder>, MediaError> {
+        let info = self.probe(path)?;
+        if info.kind == MediaKind::Image {
+            return Err(MediaError::StreamingUnavailable);
+        }
+        if info.resolution.is_none() {
+            return Err(MediaError::NoVideoStream);
+        }
+        Ok(Box::new(FfmpegVideoStream::new(
+            self.clone(),
+            path.to_owned(),
+            resolution,
+            frame_rate,
+            start_frame,
+        )?))
+    }
+
     fn open_audio(&self, path: &Path) -> Result<Box<dyn AudioDecoder>, MediaError> {
         let info = self.probe(path)?;
         let properties = info.audio.ok_or(MediaError::NoAudioStream)?;
@@ -429,6 +453,154 @@ impl VideoDecoder for SidecarVideoDecoder {
             .backend
             .decode_rgba(&self.path, seconds, self.resolution)?;
         DecodedFrame::new(frame, self.resolution, rgba)
+    }
+}
+
+struct FfmpegVideoStream {
+    backend: FfmpegSidecar,
+    path: PathBuf,
+    resolution: Resolution,
+    frame_rate: FrameRate,
+    next_frame: Frame,
+    process: Option<FfmpegProcess>,
+}
+
+impl FfmpegVideoStream {
+    fn new(
+        backend: FfmpegSidecar,
+        path: PathBuf,
+        resolution: Resolution,
+        frame_rate: FrameRate,
+        start_frame: Frame,
+    ) -> Result<Self, MediaError> {
+        let mut stream = Self {
+            backend,
+            path,
+            resolution,
+            frame_rate,
+            next_frame: start_frame,
+            process: None,
+        };
+        stream.start(start_frame)?;
+        Ok(stream)
+    }
+
+    fn start(&mut self, frame: Frame) -> Result<(), MediaError> {
+        self.process = None;
+        self.next_frame = frame;
+        self.process = Some(FfmpegProcess::spawn(
+            &self.backend.ffmpeg,
+            &self.path,
+            self.resolution,
+            self.frame_rate,
+            frame,
+        )?);
+        Ok(())
+    }
+}
+
+impl StreamingVideoDecoder for FfmpegVideoStream {
+    fn next_frame(&self) -> Frame {
+        self.next_frame
+    }
+
+    fn decode_next(&mut self) -> Result<DecodedFrame, MediaError> {
+        let Some(process) = &mut self.process else {
+            return Err(MediaError::InvalidMedia(
+                "video stream is not open".to_owned(),
+            ));
+        };
+        let frame_size = self
+            .resolution
+            .pixel_count()
+            .checked_mul(4)
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .ok_or_else(|| MediaError::InvalidMedia("RGBA buffer size overflow".to_owned()))?;
+        let mut rgba = vec![0; frame_size];
+        process.stdout.read_exact(&mut rgba).map_err(|error| {
+            MediaError::InvalidMedia(format!(
+                "streaming decode failed at frame {}: {error}",
+                self.next_frame
+            ))
+        })?;
+        let frame = self.next_frame;
+        self.next_frame = self.next_frame.saturating_add(Frame::new(1));
+        DecodedFrame::new(frame, self.resolution, rgba)
+    }
+
+    fn seek(&mut self, frame: Frame) -> Result<(), MediaError> {
+        if self.process.is_some() && self.next_frame == frame {
+            return Ok(());
+        }
+        self.start(frame)
+    }
+}
+
+struct FfmpegProcess {
+    child: Child,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl FfmpegProcess {
+    fn spawn(
+        ffmpeg: &Path,
+        path: &Path,
+        resolution: Resolution,
+        frame_rate: FrameRate,
+        start_frame: Frame,
+    ) -> Result<Self, MediaError> {
+        let seconds = start_frame.as_seconds(frame_rate);
+        let filter = format!(
+            "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,\
+             pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,\
+             fps={}/{}",
+            frame_rate.numerator(),
+            frame_rate.denominator(),
+            w = resolution.width(),
+            h = resolution.height()
+        );
+        let mut child = Command::new(ffmpeg)
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-ss")
+            .arg(format!("{seconds:.6}"))
+            .arg("-i")
+            .arg(path)
+            .arg("-an")
+            .arg("-sn")
+            .arg("-vf")
+            .arg(filter)
+            .arg("-f")
+            .arg("rawvideo")
+            .arg("-pix_fmt")
+            .arg("rgba")
+            .arg("-")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|source| MediaError::BackendUnavailable {
+                binary: "ffmpeg".to_owned(),
+                source,
+            })?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(MediaError::InvalidMedia(
+                "ffmpeg did not expose a video stream".to_owned(),
+            ));
+        };
+        Ok(Self {
+            child,
+            stdout: BufReader::new(stdout),
+        })
+    }
+}
+
+impl Drop for FfmpegProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 

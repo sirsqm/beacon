@@ -41,19 +41,20 @@ preview frames; Phase 2 replaces them with composited playback.
 - [x] Implement `cpal` audio device output with a lock-free ring buffer.
 - [x] Keep playback within the work range and loop on request.
 - [ ] Implement the first GPU `FrameRenderer` on `wgpu`.
-- [ ] Replace per-frame FFmpeg sidecar decode with a streaming decoder.
+- [x] Replace per-frame FFmpeg sidecar decode with a streaming decoder.
 - [x] Make audio the master clock and compensate for device latency.
 - [x] Mix at the device sample rate and channel count so source audio is
   converted during decode.
 - [x] Add motion/transform composition.
 - [x] Add cross-dissolve transitions.
+- [x] Add constant-power audio crossfades.
 - [x] Add a histogram scope and peak/RMS audio meters to the preview.
 - [ ] Add waveform, vectorscope, false-colour, and loudness (LUFS) scopes.
 
 Exit criteria: smooth preview of a multi-clip timeline with synchronized audio,
 at preview quality, without blocking editing. The current CPU path is the
-reference implementation; GPU and streaming decode are the next performance
-steps.
+reference implementation; GPU compositing and hardware decode are the next
+performance steps.
 
 ## Phase 3 — Editing depth
 
@@ -61,7 +62,7 @@ steps.
 - [x] Roll edits and ripple trimming.
 - [x] Slide edits with neighbouring edit-point adjustment.
 - [x] Effect keyframe animation with linear, hold, and ease interpolation.
-- [x] Cross-dissolve transitions with duration editing.
+- [x] Cross-dissolve and audio-crossfade transitions with duration editing.
 - [x] Single-clip copy, cut, and paste with effects preserved.
 - [ ] Multi-selection.
 - [x] Track mute, solo, lock, and composite-order reordering.
@@ -125,9 +126,9 @@ workspace.
   context remains.
 - Multi-selection across clips and tracks, linked audio/video selection, sync
   locks, and track targeting.
-- More transition kinds (dip to black, wipes, slides) and constant-power audio
-  crossfades. Video cross dissolves with source handles and duration editing
-  are implemented.
+- More transition kinds (dip to black, wipes, slides). Video cross dissolves and
+  constant-power audio crossfades, both with source handles and duration
+  editing, are implemented.
 - Nested sequences, compound clips, and sequence-in-sequence rendering.
 - Rate stretch, time remapping, reverse playback, and freeze frames.
 - Paste insert, overwrite mode, lift/extract, close-gap commands, and edit
@@ -150,7 +151,8 @@ workspace.
 - GPU renderer and CPU/GPU parity tests.
 - Keyframe value/velocity graphs and Bezier influence handles.
 - Effect presets, favourites, and a searchable effects browser.
-- Additional transition definitions and renderers beyond cross dissolve.
+- Additional transition definitions and renderers beyond cross dissolve and
+  audio crossfade.
 - Scopes: histogram is implemented; waveform, vectorscope, and false colour
   remain.
 
@@ -167,7 +169,8 @@ workspace.
 
 ### Media and asset management
 
-- Streaming decode and hardware-accelerated decode.
+- Streaming video decode is implemented through the media backend; hardware
+  acceleration and lower-latency bindings decode remain.
 - Proxy media generation and background transcoding.
 - Image sequences, animated GIF/APNG/WebP clips, and still-image duration rules.
 - Camera RAW, additional containers, and explicit codec support matrices.

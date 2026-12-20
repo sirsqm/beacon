@@ -285,7 +285,7 @@ impl Timeline {
         self.track(track_id)?.transition(transition_id)
     }
 
-    /// Adds a transition between two adjacent clips on a video track.
+    /// Adds a transition between two adjacent clips on a video or audio track.
     pub fn add_transition(
         &mut self,
         track_id: TrackId,
@@ -296,9 +296,6 @@ impl Timeline {
     ) -> Result<TransitionId, TimelineError> {
         let track = self.track_mut(track_id)?;
         ensure_unlocked(track)?;
-        if track.kind() != TrackKind::Video {
-            return Err(TimelineError::TransitionRequiresVideoTrack(track_id));
-        }
         if track
             .transition_between(left_clip_id, right_clip_id)
             .is_some()
@@ -1052,9 +1049,6 @@ impl Timeline {
             if track.name().trim().is_empty() {
                 return Err(TimelineError::EmptyTrackName);
             }
-            if !track.transitions().is_empty() && track.kind() != TrackKind::Video {
-                return Err(TimelineError::TransitionRequiresVideoTrack(track.id()));
-            }
             let mut sorted = track.clips().to_vec();
             sorted.sort_by_key(|clip| clip.range().start());
             let mut previous: Option<&Clip> = None;
@@ -1086,10 +1080,7 @@ impl Timeline {
             }
             for transition in track.transitions() {
                 if !transition_ids.insert(transition.id()) {
-                    return Err(TimelineError::DuplicateTransition {
-                        left: transition.left_clip_id(),
-                        right: transition.right_clip_id(),
-                    });
+                    return Err(TimelineError::DuplicateTransitionId(transition.id()));
                 }
                 validate_transition(track, transition, Some(transition.id()))?;
             }
@@ -1166,6 +1157,20 @@ fn validate_transition(
     transition: &Transition,
     exclude: Option<TransitionId>,
 ) -> Result<(), TimelineError> {
+    let kind_matches_track = match track.kind() {
+        TrackKind::Video => !transition.kind().is_audio(),
+        TrackKind::Audio => transition.kind().is_audio(),
+        TrackKind::Subtitle => false,
+    };
+    if !kind_matches_track {
+        if track.kind() == TrackKind::Subtitle {
+            return Err(TimelineError::TransitionUnsupportedTrack(track.id()));
+        }
+        return Err(TimelineError::TransitionKindMismatch {
+            track: track.id(),
+            kind: transition.kind(),
+        });
+    }
     let left = track
         .clip(transition.left_clip_id())
         .ok_or(TimelineError::ClipNotFound(transition.left_clip_id()))?;
@@ -2130,6 +2135,68 @@ mod tests {
             ),
             Err(TimelineError::DuplicateTransition { .. })
         ));
+    }
+
+    #[test]
+    fn audio_transitions_require_matching_track_and_kind() {
+        let (mut timeline, video_track, video_left, video_right) = timeline_with_adjacent_clips();
+        assert!(matches!(
+            timeline.add_transition(
+                video_track,
+                video_left,
+                video_right,
+                Frame::new(10),
+                TransitionKind::AudioCrossfade
+            ),
+            Err(TimelineError::TransitionKindMismatch { .. })
+        ));
+
+        let audio_track = timeline
+            .add_track("Audio 1", TrackKind::Audio)
+            .expect("audio track");
+        let left = Clip::new(
+            AssetId::new(),
+            "audio left",
+            TimeRange::new(Frame::ZERO, Frame::new(50)),
+            Frame::ZERO,
+        )
+        .expect("left clip");
+        let right = Clip::new(
+            AssetId::new(),
+            "audio right",
+            TimeRange::new(Frame::new(50), Frame::new(50)),
+            Frame::new(20),
+        )
+        .expect("right clip");
+        let left_id = timeline.add_clip(audio_track, left).expect("add left");
+        let right_id = timeline.add_clip(audio_track, right).expect("add right");
+        assert!(matches!(
+            timeline.add_transition(
+                audio_track,
+                left_id,
+                right_id,
+                Frame::new(10),
+                TransitionKind::CrossDissolve
+            ),
+            Err(TimelineError::TransitionKindMismatch { .. })
+        ));
+        let transition = timeline
+            .add_transition(
+                audio_track,
+                left_id,
+                right_id,
+                Frame::new(10),
+                TransitionKind::AudioCrossfade,
+            )
+            .expect("audio transition");
+        assert_eq!(
+            timeline
+                .transition(audio_track, transition)
+                .expect("transition")
+                .kind(),
+            TransitionKind::AudioCrossfade
+        );
+        timeline.validate().expect("valid timeline");
     }
 
     #[test]

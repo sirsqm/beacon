@@ -1,8 +1,8 @@
 //! Demo project used by the application skeleton.
 //!
-//! The media paths are metadata only; decoding is a future backend. The demo
-//! exists so the UI can exercise real project, timeline, effect, and command
-//! paths on first launch.
+//! The media paths are metadata only; the demo never reads the files. It exists
+//! so the UI can exercise real project, timeline, effect, and command paths on
+//! first launch.
 
 use beacon_core::{Frame, Resolution, TimeRange};
 use beacon_effects::{EffectInstance, builtin_effects};
@@ -82,10 +82,14 @@ pub(crate) fn demo_project() -> Project {
         .timeline_mut()
         .add_clip(video_track, city_clip)
         .expect("add city clip");
-    project
+    let music_clip_id = project
         .timeline_mut()
         .add_clip(audio_track, music_clip)
         .expect("add music clip");
+    let (_, music_second_id) = project
+        .timeline_mut()
+        .split_clip(audio_track, music_clip_id, Frame::new(300))
+        .expect("split music clip");
     project
         .timeline_mut()
         .add_transition(
@@ -95,7 +99,17 @@ pub(crate) fn demo_project() -> Project {
             Frame::new(12),
             TransitionKind::CrossDissolve,
         )
-        .expect("add transition");
+        .expect("add video transition");
+    project
+        .timeline_mut()
+        .add_transition(
+            audio_track,
+            music_clip_id,
+            music_second_id,
+            Frame::new(12),
+            TransitionKind::AudioCrossfade,
+        )
+        .expect("add audio transition");
 
     let effects = builtin_effects();
     let opacity = effects

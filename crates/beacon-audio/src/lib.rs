@@ -206,6 +206,23 @@ impl AudioBuffer {
         source: &Self,
         gain: Gain,
     ) -> Result<(), AudioError> {
+        self.mix_from_at_with_gain(frame_offset, source, gain, |_| 1.0)
+    }
+
+    /// Mixes another buffer into this one with a per-frame gain envelope.
+    ///
+    /// The envelope receives the zero-based source frame index. Samples outside
+    /// the destination buffer are ignored. Buffers must share a format.
+    pub fn mix_from_at_with_gain<F>(
+        &mut self,
+        frame_offset: usize,
+        source: &Self,
+        gain: Gain,
+        envelope: F,
+    ) -> Result<(), AudioError>
+    where
+        F: Fn(usize) -> f32,
+    {
         if self.format != source.format {
             return Err(AudioError::FormatMismatch);
         }
@@ -217,11 +234,16 @@ impl AudioBuffer {
         let frames = source.frame_count().min(destination_frames - frame_offset);
         let destination_start = frame_offset * channels;
         let samples = frames * channels;
-        for (destination, sample) in self.samples[destination_start..destination_start + samples]
-            .iter_mut()
-            .zip(&source.samples[..samples])
+        let destination = &mut self.samples[destination_start..destination_start + samples];
+        for (index, (destination_frame, source_frame)) in destination
+            .chunks_exact_mut(channels)
+            .zip(source.samples[..samples].chunks_exact(channels))
+            .enumerate()
         {
-            *destination += sample * gain.linear();
+            let frame_gain = gain.linear() * envelope(index);
+            for (destination, sample) in destination_frame.iter_mut().zip(source_frame) {
+                *destination += sample * frame_gain;
+            }
         }
         Ok(())
     }
@@ -356,31 +378,171 @@ where
             if !clip.enabled() {
                 continue;
             }
-            let Some(overlap) = clip.range().intersection(timeline_range) else {
-                continue;
-            };
-            let offset = sample_position(overlap.start(), frame_rate, sample_rate)
-                .saturating_sub(base_sample) as usize;
-            let source_frame = clip
-                .source_start()
-                .saturating_add(overlap.start().saturating_sub(clip.range().start()));
-            let start_seconds = source_frame.as_seconds(frame_rate);
-            let duration_samples = sample_position(overlap.end(), frame_rate, sample_rate)
-                .saturating_sub(sample_position(overlap.start(), frame_rate, sample_rate));
-            let duration_seconds = duration_samples as f64 / f64::from(sample_rate.get());
-            let decoded = source
-                .decode(clip.asset_id(), start_seconds, duration_seconds, format)
-                .map_err(MixError::Source)?;
-            if decoded.format() != format {
-                return Err(MixError::FormatMismatch);
+            if let Some(overlap) = clip.range().intersection(timeline_range) {
+                let fade = audio_fade_out(track, clip, frame_rate);
+                mix_clip_segment(
+                    &mut output,
+                    clip,
+                    overlap,
+                    source_frame_at(clip, overlap.start()),
+                    base_sample,
+                    frame_rate,
+                    sample_rate,
+                    source,
+                    fade.map(|fade| (fade, FadeDirection::Outgoing)),
+                )?;
             }
-            let gain = clip_gain(clip, source_frame)?;
-            output
-                .mix_from_at(offset, &decoded, gain)
-                .map_err(MixError::Gain)?;
+            if let Some(fade) = audio_fade_in(track, clip, frame_rate)
+                && let Some(overlap) = fade.window.intersection(timeline_range)
+            {
+                mix_clip_segment(
+                    &mut output,
+                    clip,
+                    overlap,
+                    source_frame_at(clip, overlap.start()),
+                    base_sample,
+                    frame_rate,
+                    sample_rate,
+                    source,
+                    Some((fade, FadeDirection::Incoming)),
+                )?;
+            }
         }
     }
     Ok(output)
+}
+
+fn source_frame_at(clip: &beacon_timeline::Clip, timeline_frame: Frame) -> Frame {
+    if timeline_frame >= clip.range().start() {
+        clip.source_start()
+            .saturating_add(timeline_frame.saturating_sub(clip.range().start()))
+    } else {
+        clip.source_start()
+            .saturating_sub(clip.range().start().saturating_sub(timeline_frame))
+    }
+}
+
+fn audio_fade_out(
+    track: &beacon_timeline::Track,
+    clip: &beacon_timeline::Clip,
+    frame_rate: FrameRate,
+) -> Option<AudioFade> {
+    track.transitions().iter().find_map(|transition| {
+        if !transition.kind().is_audio() {
+            return None;
+        }
+        let (left, right) = track.transition_clips(transition)?;
+        if left.id() != clip.id() || !right.enabled() {
+            return None;
+        }
+        Some(AudioFade::new(transition.window(left, right)?, frame_rate))
+    })
+}
+
+fn audio_fade_in(
+    track: &beacon_timeline::Track,
+    clip: &beacon_timeline::Clip,
+    frame_rate: FrameRate,
+) -> Option<AudioFade> {
+    track.transitions().iter().find_map(|transition| {
+        if !transition.kind().is_audio() {
+            return None;
+        }
+        let (left, right) = track.transition_clips(transition)?;
+        if right.id() != clip.id() || !left.enabled() {
+            return None;
+        }
+        Some(AudioFade::new(transition.window(left, right)?, frame_rate))
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FadeDirection {
+    Outgoing,
+    Incoming,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AudioFade {
+    window: TimeRange,
+    start_seconds: f64,
+    end_seconds: f64,
+}
+
+impl AudioFade {
+    fn new(window: TimeRange, frame_rate: FrameRate) -> Self {
+        Self {
+            window,
+            start_seconds: window.start().as_seconds(frame_rate),
+            end_seconds: window.end().as_seconds(frame_rate),
+        }
+    }
+
+    fn progress(self, sample: u64, sample_rate: SampleRate) -> f32 {
+        let seconds = sample as f64 / f64::from(sample_rate.get());
+        let duration = self.end_seconds - self.start_seconds;
+        if duration <= f64::EPSILON {
+            return 1.0;
+        }
+        ((seconds - self.start_seconds) / duration).clamp(0.0, 1.0) as f32
+    }
+
+    fn outgoing_gain(self, sample: u64, sample_rate: SampleRate) -> f32 {
+        (self.progress(sample, sample_rate) * std::f32::consts::FRAC_PI_2).cos()
+    }
+
+    fn incoming_gain(self, sample: u64, sample_rate: SampleRate) -> f32 {
+        (self.progress(sample, sample_rate) * std::f32::consts::FRAC_PI_2).sin()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mix_clip_segment<S>(
+    output: &mut AudioBuffer,
+    clip: &beacon_timeline::Clip,
+    overlap: TimeRange,
+    source_frame: Frame,
+    base_sample: u64,
+    frame_rate: FrameRate,
+    sample_rate: SampleRate,
+    source: &mut S,
+    fade: Option<(AudioFade, FadeDirection)>,
+) -> Result<(), MixError<S::Error>>
+where
+    S: AudioSource,
+{
+    let offset = sample_position(overlap.start(), frame_rate, sample_rate)
+        .saturating_sub(base_sample) as usize;
+    let start_seconds = source_frame.as_seconds(frame_rate);
+    let duration_samples = sample_position(overlap.end(), frame_rate, sample_rate)
+        .saturating_sub(sample_position(overlap.start(), frame_rate, sample_rate));
+    let duration_seconds = duration_samples as f64 / f64::from(sample_rate.get());
+    let decoded = source
+        .decode(
+            clip.asset_id(),
+            start_seconds,
+            duration_seconds,
+            output.format(),
+        )
+        .map_err(MixError::Source)?;
+    if decoded.format() != output.format() {
+        return Err(MixError::FormatMismatch);
+    }
+    let gain = clip_gain(clip, source_frame)?;
+    let segment_start = sample_position(overlap.start(), frame_rate, sample_rate);
+    let envelope = move |index: usize| match fade {
+        Some((fade, direction)) => {
+            let sample = segment_start.saturating_add(index as u64);
+            match direction {
+                FadeDirection::Outgoing => fade.outgoing_gain(sample, sample_rate),
+                FadeDirection::Incoming => fade.incoming_gain(sample, sample_rate),
+            }
+        },
+        None => 1.0,
+    };
+    output
+        .mix_from_at_with_gain(offset, &decoded, gain, envelope)
+        .map_err(MixError::Gain)
 }
 
 fn clip_gain(clip: &beacon_timeline::Clip, source_frame: Frame) -> Result<Gain, AudioError> {
@@ -475,6 +637,29 @@ mod tests {
         }
     }
 
+    struct AssetSource {
+        values: HashMap<AssetId, f32>,
+    }
+
+    impl AudioSource for AssetSource {
+        type Error = MediaError;
+
+        fn decode(
+            &mut self,
+            asset_id: AssetId,
+            _start_seconds: f64,
+            duration_seconds: f64,
+            format: AudioFormat,
+        ) -> Result<AudioBuffer, Self::Error> {
+            let frames = (duration_seconds * f64::from(format.sample_rate().get()))
+                .round()
+                .max(1.0) as usize;
+            let value = self.values.get(&asset_id).copied().unwrap_or(0.0);
+            AudioBuffer::from_samples(format, vec![value; frames * usize::from(format.channels())])
+                .map_err(|error| MediaError::InvalidMedia(error.to_string()))
+        }
+    }
+
     fn audio_project() -> (Project, beacon_core::TrackId, beacon_core::ClipId, AssetId) {
         use beacon_media::{MediaAsset, MediaKind};
         use beacon_timeline::Clip;
@@ -557,6 +742,89 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn audio_transition_crossfades_with_constant_power() {
+        use beacon_media::{MediaAsset, MediaKind};
+        use beacon_timeline::{Clip, TransitionKind};
+
+        let mut project =
+            Project::new("Crossfade", beacon_project::ProjectSettings::default()).expect("project");
+        let left_asset = MediaAsset::new(
+            AssetId::new(),
+            "left.wav",
+            "media/left.wav",
+            MediaKind::Audio,
+        )
+        .expect("asset")
+        .with_duration(Frame::new(100));
+        let right_asset = MediaAsset::new(
+            AssetId::new(),
+            "right.wav",
+            "media/right.wav",
+            MediaKind::Audio,
+        )
+        .expect("asset")
+        .with_duration(Frame::new(100));
+        let left_asset_id = left_asset.id();
+        let right_asset_id = right_asset.id();
+        project.add_asset(left_asset).expect("left asset");
+        project.add_asset(right_asset).expect("right asset");
+        let track = project
+            .timeline_mut()
+            .add_track("Audio 1", TrackKind::Audio)
+            .expect("track");
+        let left_id = project
+            .timeline_mut()
+            .add_clip(
+                track,
+                Clip::new(
+                    left_asset_id,
+                    "left",
+                    TimeRange::new(Frame::ZERO, Frame::new(30)),
+                    Frame::ZERO,
+                )
+                .expect("left clip"),
+            )
+            .expect("add left");
+        let right_id = project
+            .timeline_mut()
+            .add_clip(
+                track,
+                Clip::new(
+                    right_asset_id,
+                    "right",
+                    TimeRange::new(Frame::new(30), Frame::new(30)),
+                    Frame::new(10),
+                )
+                .expect("right clip"),
+            )
+            .expect("add right");
+        project
+            .timeline_mut()
+            .add_transition(
+                track,
+                left_id,
+                right_id,
+                Frame::new(10),
+                TransitionKind::AudioCrossfade,
+            )
+            .expect("transition");
+
+        let mut source = AssetSource {
+            values: HashMap::from([(left_asset_id, 0.8), (right_asset_id, 0.2)]),
+        };
+        let format = AudioFormat::new(SampleRate::hz_48k(), 1).expect("format");
+        let mixed = mix_timeline(&project, format, Frame::ZERO, 60, &mut source).expect("mix");
+        let sample_at = |frame: u64| {
+            sample_position(Frame::new(frame), FrameRate::fps_30(), SampleRate::hz_48k()) as usize
+        };
+        assert!((mixed.samples()[sample_at(19)] - 0.8).abs() < 1e-6);
+        assert!((mixed.samples()[sample_at(20)] - 0.8).abs() < 1e-6);
+        assert!((mixed.samples()[sample_at(25)] - 0.707_106_77).abs() < 1e-5);
+        assert!((mixed.samples()[sample_at(30) - 1] - 0.2).abs() < 1e-4);
+        assert!((mixed.samples()[sample_at(30)] - 0.2).abs() < 1e-6);
     }
 
     #[test]

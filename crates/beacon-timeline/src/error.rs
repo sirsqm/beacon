@@ -3,6 +3,8 @@
 use beacon_core::{ClipId, EffectId, Frame, MarkerId, TrackId, TransitionId};
 use thiserror::Error;
 
+use crate::transition::TransitionKind;
+
 /// Errors produced by timeline edits and validation.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum TimelineError {
@@ -86,6 +88,9 @@ pub enum TimelineError {
         /// Right clip.
         right: ClipId,
     },
+    /// A transition with the same identifier appears more than once.
+    #[error("transition {0} is duplicated")]
+    DuplicateTransitionId(TransitionId),
     /// Transitions must span at least two frames.
     #[error("transition duration must be at least two frames, got {0}")]
     TransitionTooShort(Frame),
@@ -113,9 +118,17 @@ pub enum TimelineError {
         /// Existing transition.
         existing: TransitionId,
     },
-    /// Transitions are currently supported only on video tracks.
+    /// Transitions are supported only on video and audio tracks.
     #[error("track {0} does not support transitions")]
-    TransitionRequiresVideoTrack(TrackId),
+    TransitionUnsupportedTrack(TrackId),
+    /// The transition kind does not match the track kind.
+    #[error("transition kind {kind:?} is not valid on track {track}")]
+    TransitionKindMismatch {
+        /// Track that rejected the transition.
+        track: TrackId,
+        /// Requested transition kind.
+        kind: TransitionKind,
+    },
     /// A roll edit point must lie strictly inside the adjacent pair.
     #[error("roll point {at} must lie inside {start}..{end}")]
     InvalidRoll {

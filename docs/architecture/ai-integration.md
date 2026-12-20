@@ -79,7 +79,9 @@ the project and returns `{"valid": true, "result": …}` or
 Effect keyframes are part of the project snapshot and are edited with
 `set_effect_keyframe`, `remove_effect_keyframe`, and `clear_effect_keyframes`.
 Track transitions are exposed in the same snapshot and edited with
-`add_transition`, `remove_transition`, and `set_transition_duration`.
+`add_transition`, `remove_transition`, and `set_transition_duration`. Video and
+audio tracks accept their matching transition kind, so agents can create cross
+dissolves and constant-power audio crossfades through the same command path.
 
 ## Why a command layer instead of UI automation
 

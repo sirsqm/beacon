@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use beacon_core::{AssetId, Frame, FrameRate, Resolution};
 use beacon_media::{
-    AudioProperties, FfmpegSidecar, MediaBackend, MediaEvent, MediaJob, MediaKind, MediaProbe,
-    MediaWorker, PreviewFrameRequest,
+    AudioProperties, FfmpegSidecar, MediaBackend, MediaError, MediaEvent, MediaJob, MediaKind,
+    MediaProbe, MediaWorker, PreviewFrameRequest,
 };
 
 struct Fixture {
@@ -89,6 +89,28 @@ fn fixture() -> Option<Fixture> {
         return None;
     }
     Some(Fixture { directory, path })
+}
+
+fn image_fixture() -> Option<Fixture> {
+    let mut fixture = fixture()?;
+    fixture.path = fixture.directory.join("still.png");
+    let ffmpeg = std::env::var_os("BEACON_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    let status = Command::new(ffmpeg)
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=64x36:rate=30",
+            "-frames:v",
+            "1",
+        ])
+        .arg(&fixture.path)
+        .status()
+        .ok()?;
+    status.success().then_some(fixture)
 }
 
 #[test]
@@ -263,6 +285,73 @@ fn worker_decodes_preview_frames() {
     let thumbnail = decoded.expect("preview result").expect("preview frame");
     assert_eq!(thumbnail.resolution().width(), 64);
     assert_eq!(thumbnail.rgba().len(), 64 * 36 * 4);
+}
+
+#[test]
+fn still_images_use_per_frame_fallback() {
+    let Some(backend) = backend() else {
+        return;
+    };
+    let Some(fixture) = image_fixture() else {
+        eprintln!("skipping FFmpeg test: image fixture generation failed");
+        return;
+    };
+    let info = backend.probe(&fixture.path).expect("probe image");
+    assert_eq!(info.kind, MediaKind::Image);
+    let result = backend.open_video_stream(
+        &fixture.path,
+        Resolution::new(64, 36).expect("resolution"),
+        FrameRate::fps_30(),
+        Frame::ZERO,
+    );
+    assert!(matches!(result, Err(MediaError::StreamingUnavailable)));
+}
+
+#[test]
+fn streams_sequential_video_frames() {
+    let Some(backend) = backend() else {
+        return;
+    };
+    let Some(fixture) = fixture() else {
+        eprintln!("skipping FFmpeg test: fixture generation failed");
+        return;
+    };
+    let resolution = Resolution::new(80, 45).expect("resolution");
+    let mut stream = backend
+        .open_video_stream(&fixture.path, resolution, FrameRate::fps_30(), Frame::ZERO)
+        .expect("stream");
+    assert_eq!(stream.next_frame(), Frame::ZERO);
+    let first = stream.decode_next().expect("first frame");
+    assert_eq!(first.frame(), Frame::ZERO);
+    assert_eq!(first.resolution(), resolution);
+    assert_eq!(first.rgba().len(), 80 * 45 * 4);
+    let second = stream.decode_next().expect("second frame");
+    assert_eq!(second.frame(), Frame::new(1));
+
+    stream.seek(Frame::new(15)).expect("seek");
+    assert_eq!(stream.next_frame(), Frame::new(15));
+    let seeked = stream.decode_next().expect("seeked frame");
+    assert_eq!(seeked.frame(), Frame::new(15));
+    assert_eq!(seeked.rgba().len(), 80 * 45 * 4);
+
+    stream.seek(Frame::ZERO).expect("seek back");
+    let rewound = stream.decode_next().expect("rewound frame");
+    assert_eq!(rewound.frame(), Frame::ZERO);
+
+    let square = Resolution::new(80, 80).expect("resolution");
+    let mut letterboxed = backend
+        .open_video_stream(&fixture.path, square, FrameRate::fps_30(), Frame::ZERO)
+        .expect("letterboxed stream");
+    let frame = letterboxed.decode_next().expect("letterboxed frame");
+    let top_row = &frame.rgba()[..80 * 4];
+    assert!(
+        top_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [0, 0, 0, 255]),
+        "non-matching aspect ratios should be letterboxed"
+    );
 }
 
 #[test]

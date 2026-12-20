@@ -59,6 +59,13 @@ struct TransitionData {
     right_name: String,
 }
 
+struct TransitionCandidate {
+    kind: TransitionKind,
+    right_clip_id: ClipId,
+    duration: Frame,
+    max_duration: Frame,
+}
+
 struct ClipData {
     track_id: TrackId,
     clip_id: ClipId,
@@ -1514,11 +1521,13 @@ impl BeaconApp {
         })
     }
 
-    fn transition_candidate(&self, clip: &ClipData) -> Option<(ClipId, Frame, Frame)> {
+    fn transition_candidate(&self, clip: &ClipData) -> Option<TransitionCandidate> {
         let track = self.editor.project().timeline().track(clip.track_id)?;
-        if track.kind() != TrackKind::Video {
-            return None;
-        }
+        let kind = match track.kind() {
+            TrackKind::Video => TransitionKind::CrossDissolve,
+            TrackKind::Audio => TransitionKind::AudioCrossfade,
+            TrackKind::Subtitle => return None,
+        };
         let right = track
             .clips()
             .iter()
@@ -1531,7 +1540,12 @@ impl BeaconApp {
             return None;
         }
         let duration = max_duration.min(Frame::new(12));
-        Some((right.id(), duration, max_duration))
+        Some(TransitionCandidate {
+            kind,
+            right_clip_id: right.id(),
+            duration,
+            max_duration,
+        })
     }
 
     fn add_asset_to_timeline(&mut self, asset: &MediaAsset) {
@@ -2040,20 +2054,26 @@ impl BeaconApp {
                     });
                 }
             });
-            if let Some((right_id, duration, max_duration)) = self.transition_candidate(&data)
+            if let Some(candidate) = self.transition_candidate(&data)
                 && ui
-                    .button(format!("Add cross dissolve ({} frames)", duration.get()))
+                    .button(format!(
+                        "Add {} ({} frames)",
+                        candidate.kind.label().to_lowercase(),
+                        candidate.duration.get()
+                    ))
                     .on_hover_text(format!(
-                        "Blend the outgoing clip into the next clip. Maximum {max_duration} frames."
+                        "{} between the outgoing and incoming clips. Maximum {} frames.",
+                        candidate.kind.label(),
+                        candidate.max_duration.get()
                     ))
                     .clicked()
             {
                 self.apply(Command::AddTransition {
                     track_id: data.track_id,
                     left_clip_id: data.clip_id,
-                    right_clip_id: right_id,
-                    duration,
-                    kind: TransitionKind::CrossDissolve,
+                    right_clip_id: candidate.right_clip_id,
+                    duration: candidate.duration,
+                    kind: candidate.kind,
                 });
             }
             ui.horizontal(|ui| {
@@ -3026,17 +3046,18 @@ mod tests {
             clip_id: left_id,
         });
         let data = app.selected_clip_data().expect("selected clip");
-        let (right_id, duration, max_duration) = app
+        let candidate = app
             .transition_candidate(&data)
             .expect("transition candidate");
-        assert_eq!(duration, Frame::new(12));
-        assert_eq!(max_duration, Frame::new(20));
+        assert_eq!(candidate.kind, TransitionKind::CrossDissolve);
+        assert_eq!(candidate.duration, Frame::new(12));
+        assert_eq!(candidate.max_duration, Frame::new(20));
         app.apply(Command::AddTransition {
             track_id: track,
             left_clip_id: left_id,
-            right_clip_id: right_id,
-            duration,
-            kind: TransitionKind::CrossDissolve,
+            right_clip_id: candidate.right_clip_id,
+            duration: candidate.duration,
+            kind: candidate.kind,
         });
         let transition_id = app
             .editor
@@ -3068,6 +3089,58 @@ mod tests {
                 .duration,
             Frame::new(8)
         );
+    }
+
+    #[test]
+    fn audio_clips_offer_audio_crossfade() {
+        let mut project =
+            Project::new("Audio transitions", ProjectSettings::default()).expect("project");
+        let asset = MediaAsset::new(
+            AssetId::new(),
+            "asset.wav",
+            "media/asset.wav",
+            MediaKind::Audio,
+        )
+        .expect("asset")
+        .with_duration(Frame::new(300));
+        let asset_id = asset.id();
+        project.add_asset(asset).expect("asset");
+        let track = project
+            .timeline_mut()
+            .add_track("Audio 1", TrackKind::Audio)
+            .expect("track");
+        let mut app = BeaconApp::from_editor(Editor::new(project), None, None, None);
+        let left = app
+            .apply(Command::AddClip {
+                track_id: track,
+                asset_id,
+                name: "left".to_owned(),
+                start: Frame::ZERO,
+                duration: Frame::new(50),
+                source_start: Frame::ZERO,
+            })
+            .expect("left clip");
+        let EntityRef::Clip(left_id) = left.created[0] else {
+            panic!("expected left clip");
+        };
+        app.apply(Command::AddClip {
+            track_id: track,
+            asset_id,
+            name: "right".to_owned(),
+            start: Frame::new(50),
+            duration: Frame::new(50),
+            source_start: Frame::new(20),
+        });
+        app.selected = Some(Selection {
+            track_id: track,
+            clip_id: left_id,
+        });
+        let data = app.selected_clip_data().expect("selected clip");
+        let candidate = app
+            .transition_candidate(&data)
+            .expect("audio transition candidate");
+        assert_eq!(candidate.kind, TransitionKind::AudioCrossfade);
+        assert_eq!(candidate.duration, Frame::new(12));
     }
 
     #[test]

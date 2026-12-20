@@ -9,13 +9,15 @@ use crate::error::TimelineError;
 /// Minimum duration of a transition, in frames.
 pub const MIN_TRANSITION_FRAMES: u64 = 2;
 
-/// The visual treatment applied between two adjacent clips.
+/// The treatment applied between two adjacent clips.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionKind {
-    /// Cross-fade from the outgoing clip into the incoming clip.
+    /// Cross-fade from the outgoing video clip into the incoming clip.
     #[default]
     CrossDissolve,
+    /// Constant-power cross-fade between two audio clips.
+    AudioCrossfade,
 }
 
 impl TransitionKind {
@@ -24,7 +26,14 @@ impl TransitionKind {
     pub const fn label(self) -> &'static str {
         match self {
             Self::CrossDissolve => "Cross dissolve",
+            Self::AudioCrossfade => "Audio crossfade",
         }
+    }
+
+    /// Returns `true` when this transition applies to audio tracks.
+    #[must_use]
+    pub const fn is_audio(self) -> bool {
+        matches!(self, Self::AudioCrossfade)
     }
 }
 

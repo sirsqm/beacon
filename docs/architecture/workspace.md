@@ -40,16 +40,17 @@ ease interpolation. Pixel and sample processing belong to render/audio backends.
 `MediaAsset` metadata, `MediaLibrary`, `MediaKind`, audio properties, probe and
 decoder traits, the bounded `MediaWorker`, and the default `FfmpegSidecar`
 backend. The sidecar covers probing, thumbnails, preview frames, waveform peaks,
-scaled frame decode, target-format audio range decode, and non-real-time decode.
-A future bindings backend can implement the same traits for lower-latency
-playback.
+scaled frame decode, target-format audio range decode, and sequential streaming
+video decode through `StreamingVideoDecoder`. A future bindings backend can
+implement the same traits for lower-latency playback.
 
 ### `beacon-audio`
 
 `AudioFormat`, `AudioBuffer`, `Gain`, `AudioSource`, `MediaAudioSource`, and
 `mix_timeline`. The mixer is deterministic and testable: it applies track
-mute/solo, clip enablement, source offsets, and `audio-gain`, then mixes into one
-interleaved buffer. Device output lives in `beacon-playback`.
+mute/solo, clip enablement, source offsets, `audio-gain`, and constant-power
+audio crossfade envelopes, then mixes into one interleaved buffer. Device output
+lives in `beacon-playback`.
 
 ### `beacon-timeline`
 
@@ -70,8 +71,10 @@ file.
 `FrameRenderer` trait, `FrameSource`, `MediaFrameSource`, and `CpuCompositor`.
 `plan_frame` is pure and testable. `CpuCompositor` applies opacity, brightness,
 saturation, and affine transforms, then blends RGBA layers bottom to top; it is
-the reference path for preview and export. `RgbaHistogram` derives preview
-scope data from a composited frame without touching project state.
+the reference path for preview and export. `MediaFrameSource` keeps a bounded
+per-clip cache of streaming decoders and falls back to per-frame decode when a
+backend cannot stream. `RgbaHistogram` derives preview scope data from a
+composited frame without touching project state.
 
 ### `beacon-playback`
 

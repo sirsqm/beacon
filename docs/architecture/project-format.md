@@ -139,9 +139,12 @@ JSON, while still supporting shared media elsewhere on disk.
 - The optional `in_point` and `out_point` frames define the work range. When
   both are present, the in point must be strictly before the out point. The
   range is half-open: it includes the in point and excludes the out point.
-- Transitions are stored per track and join adjacent clips on video tracks.
-  Their duration is at least two frames, fits the outgoing clip, and fits the
-  incoming clip's source handles.
+- Transitions are stored per track and join adjacent clips on video or audio
+  tracks. Their duration is at least two frames, fits the outgoing clip, and
+  fits the incoming clip's source handles.
+- The transition `kind` must match the track kind. Video tracks use
+  `cross_dissolve`; audio tracks use `audio_crossfade`. Older transitions
+  without a `kind` field default to `cross_dissolve`.
 - Transition IDs are unique and a clip pair has at most one transition.
 - A track without a `transitions` field loads with no transitions, so older
   projects remain readable.

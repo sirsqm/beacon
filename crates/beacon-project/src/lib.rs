@@ -351,7 +351,7 @@ mod tests {
     use beacon_core::{AssetId, Frame, TimeRange};
     use beacon_effects::{EffectInstance, EffectRegistry, EffectTypeId, Keyframe, ParameterValue};
     use beacon_media::MediaKind;
-    use beacon_timeline::{Clip, Marker, MarkerColor};
+    use beacon_timeline::{Clip, Marker, MarkerColor, TransitionKind};
 
     fn project() -> Project {
         Project::new("Test Project", ProjectSettings::default()).expect("project")
@@ -424,6 +424,56 @@ mod tests {
         let json = project.to_json().expect("serialize");
         let decoded = Project::from_json(&json).expect("deserialize");
         assert_eq!(project, decoded);
+    }
+
+    #[test]
+    fn json_round_trip_preserves_audio_transitions() {
+        let mut project = project();
+        let asset = MediaAsset::new(
+            AssetId::new(),
+            "music.wav",
+            "media/music.wav",
+            MediaKind::Audio,
+        )
+        .expect("asset")
+        .with_duration(Frame::new(300));
+        let asset_id = asset.id();
+        project.add_asset(asset).expect("asset");
+        let track = project.timeline().tracks()[1].id();
+        let left = Clip::new(
+            asset_id,
+            "left",
+            TimeRange::new(Frame::ZERO, Frame::new(60)),
+            Frame::ZERO,
+        )
+        .expect("left clip");
+        let right = Clip::new(
+            asset_id,
+            "right",
+            TimeRange::new(Frame::new(60), Frame::new(60)),
+            Frame::new(20),
+        )
+        .expect("right clip");
+        let left_id = project.timeline_mut().add_clip(track, left).expect("left");
+        let right_id = project
+            .timeline_mut()
+            .add_clip(track, right)
+            .expect("right");
+        project
+            .timeline_mut()
+            .add_transition(
+                track,
+                left_id,
+                right_id,
+                Frame::new(12),
+                TransitionKind::AudioCrossfade,
+            )
+            .expect("transition");
+        let json = project.to_json().expect("serialize");
+        assert!(json.contains("\"kind\": \"audio_crossfade\""));
+        let decoded = Project::from_json(&json).expect("deserialize");
+        assert_eq!(project, decoded);
+        decoded.timeline().validate().expect("valid timeline");
     }
 
     #[test]

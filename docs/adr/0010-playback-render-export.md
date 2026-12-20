@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-13
 - Revised by: [ADR 0011](0011-audio-master-motion-scopes.md) (audio-master playback and device-format mixing)
+  and [ADR 0013](0013-streaming-video-decode.md) (sequential sidecar streaming)
 
 ## Context
 
@@ -14,8 +15,9 @@ rendering policy.
 
 The main constraints are:
 
-- The FFmpeg sidecar decodes one frame per process invocation. It is reliable and
-  easy to ship, but it is not a low-latency streaming decoder.
+- The FFmpeg sidecar originally decoded one frame per process invocation. ADR
+  0013 adds sequential streaming, but the sidecar is still not an in-process
+  low-latency decoder.
 - Audio must be mixed deterministically and must not block the UI thread inside
   the device callback.
 - Export must be observable, cancellable, and testable without a display server.
@@ -28,7 +30,8 @@ The main constraints are:
    `FrameSource`, decodes each video layer at the requested output resolution,
    applies opacity, brightness, and saturation, and blends RGBA layers bottom to
    top. `MediaFrameSource` adapts `MediaBackend` and the project media path map
-   to that trait. The compositor is the reference path for preview and export.
+   to that trait, reusing per-clip streaming decoders where available. The
+   compositor is the reference path for preview and export.
 2. **Wall-clock playback clock.** `beacon-playback::PlaybackClock` advances from
    a monotonic `Instant`. It resolves the frame at an instant and handles
    work-range bounds and looping. The renderer runs asynchronously; when it falls

@@ -259,7 +259,7 @@ pub enum Command {
         /// New exclusive end frame.
         new_end: Frame,
     },
-    /// Adds a transition between two adjacent video clips.
+    /// Adds a transition between two adjacent clips.
     AddTransition {
         /// Track containing both clips.
         track_id: TrackId,
@@ -586,8 +586,10 @@ impl Command {
             Self::RippleTrimClip { .. } => {
                 "Trim a clip and shift later clips by the out-point change."
             },
-            Self::AddTransition { .. } => "Add a cross dissolve between two adjacent video clips.",
-            Self::RemoveTransition { .. } => "Remove a transition from a video track.",
+            Self::AddTransition { .. } => {
+                "Add a transition between two adjacent video or audio clips."
+            },
+            Self::RemoveTransition { .. } => "Remove a transition from a video or audio track.",
             Self::SetTransitionDuration { .. } => "Change a transition duration.",
             Self::RenameClip { .. } => "Rename a clip.",
             Self::SetClipEnabled { .. } => "Enable or disable a clip.",
@@ -1537,6 +1539,18 @@ mod tests {
         assert!(json.contains("\"kind\":\"cross_dissolve\""));
         let decoded: Command = serde_json::from_str(&json).expect("deserialize add");
         assert_eq!(add, decoded);
+
+        let audio_add = Command::AddTransition {
+            track_id: TrackId::new(),
+            left_clip_id: ClipId::new(),
+            right_clip_id: ClipId::new(),
+            duration: Frame::new(12),
+            kind: TransitionKind::AudioCrossfade,
+        };
+        let json = serde_json::to_string(&audio_add).expect("serialize audio add");
+        assert!(json.contains("\"kind\":\"audio_crossfade\""));
+        let decoded: Command = serde_json::from_str(&json).expect("deserialize audio add");
+        assert_eq!(audio_add, decoded);
 
         let resize = Command::SetTransitionDuration {
             track_id: TrackId::new(),

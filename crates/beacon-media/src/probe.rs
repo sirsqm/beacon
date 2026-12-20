@@ -2,9 +2,11 @@
 
 use std::path::Path;
 
+use beacon_core::{Frame, FrameRate, Resolution};
+
 use crate::{
-    AudioBlock, AudioDecoder, AudioProperties, DecodedFrame, MediaError, MediaInfo, Thumbnail,
-    VideoDecoder, WaveformPeaks,
+    AudioBlock, AudioDecoder, AudioProperties, DecodedFrame, MediaError, MediaInfo,
+    StreamingVideoDecoder, Thumbnail, VideoDecoder, WaveformPeaks,
 };
 
 /// A backend capable of inspecting media files.
@@ -35,7 +37,7 @@ pub trait MediaBackend: MediaProbe + Send + Sync {
         &self,
         path: &Path,
         at_seconds: f64,
-        resolution: beacon_core::Resolution,
+        resolution: Resolution,
     ) -> Result<DecodedFrame, MediaError>;
 
     /// Decodes an audio range into a target sample rate and channel count.
@@ -49,6 +51,20 @@ pub trait MediaBackend: MediaProbe + Send + Sync {
 
     /// Opens a video decoder for the file.
     fn open_video(&self, path: &Path) -> Result<Box<dyn VideoDecoder>, MediaError>;
+
+    /// Opens a sequential video stream at a requested frame.
+    ///
+    /// Backends that cannot keep a stream open may leave the default
+    /// implementation, which reports [`MediaError::StreamingUnavailable`].
+    fn open_video_stream(
+        &self,
+        _path: &Path,
+        _resolution: Resolution,
+        _frame_rate: FrameRate,
+        _start_frame: Frame,
+    ) -> Result<Box<dyn StreamingVideoDecoder>, MediaError> {
+        Err(MediaError::StreamingUnavailable)
+    }
 
     /// Opens an audio decoder for the file.
     fn open_audio(&self, path: &Path) -> Result<Box<dyn AudioDecoder>, MediaError>;

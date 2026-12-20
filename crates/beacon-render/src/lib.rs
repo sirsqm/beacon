@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use beacon_core::{AssetId, ClipId, Frame, FrameRate, Resolution, TrackId};
 use beacon_effects::{EffectInstance, ParameterValue};
-use beacon_media::{DecodedFrame, MediaBackend, MediaError};
+use beacon_media::{DecodedFrame, MediaBackend, MediaError, StreamingVideoDecoder};
 use beacon_project::Project;
 use beacon_timeline::TrackKind;
 use serde::{Deserialize, Serialize};
@@ -299,25 +299,167 @@ pub trait FrameSource {
         output: Resolution,
         frame_rate: FrameRate,
     ) -> Result<DecodedFrame, Self::Error>;
+
+    /// Decodes a source frame for a specific timeline clip.
+    ///
+    /// The clip identifier lets streaming sources keep independent decoders for
+    /// clips that share an asset but sample different source ranges.
+    fn frame_for_clip(
+        &mut self,
+        _clip_id: ClipId,
+        asset_id: AssetId,
+        source_frame: Frame,
+        output: Resolution,
+        frame_rate: FrameRate,
+    ) -> Result<DecodedFrame, Self::Error> {
+        self.frame(asset_id, source_frame, output, frame_rate)
+    }
+}
+
+const MAX_STREAMING_DECODERS: usize = 8;
+const MAX_STREAM_SKIP_FRAMES: u64 = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum StreamKey {
+    Clip(ClipId),
+    Asset(AssetId),
+}
+
+type StreamCacheKey = (StreamKey, Resolution, FrameRate);
+
+struct CachedStream {
+    decoder: Option<Box<dyn StreamingVideoDecoder>>,
+    last_used: u64,
 }
 
 /// A [`FrameSource`] backed by a [`MediaBackend`] and the project media paths.
 pub struct MediaFrameSource {
     backend: Arc<dyn MediaBackend>,
     paths: HashMap<AssetId, PathBuf>,
+    streams: HashMap<StreamCacheKey, CachedStream>,
+    tick: u64,
 }
 
 impl MediaFrameSource {
     /// Creates a frame source for the supplied asset paths.
     #[must_use]
     pub fn new(backend: Arc<dyn MediaBackend>, paths: HashMap<AssetId, PathBuf>) -> Self {
-        Self { backend, paths }
+        Self {
+            backend,
+            paths,
+            streams: HashMap::new(),
+            tick: 0,
+        }
     }
 
     /// Replaces the asset path map after a project change.
     pub fn set_paths(&mut self, paths: HashMap<AssetId, PathBuf>) {
-        self.paths = paths;
+        if self.paths != paths {
+            self.paths = paths;
+            self.streams.clear();
+        }
     }
+
+    fn frame_for_key(
+        &mut self,
+        key: StreamKey,
+        asset_id: AssetId,
+        source_frame: Frame,
+        output: Resolution,
+        frame_rate: FrameRate,
+    ) -> Result<DecodedFrame, MediaError> {
+        let path = self
+            .paths
+            .get(&asset_id)
+            .cloned()
+            .ok_or(MediaError::AssetNotFound(asset_id))?;
+        let cache_key = (key, output, frame_rate);
+        self.tick = self.tick.saturating_add(1);
+        let tick = self.tick;
+        if let Some(entry) = self.streams.get_mut(&cache_key) {
+            entry.last_used = tick;
+            if let Some(decoder) = &mut entry.decoder {
+                let result = decode_from_stream(decoder.as_mut(), source_frame);
+                if result.is_err() {
+                    self.streams.remove(&cache_key);
+                }
+                return result;
+            }
+            return self
+                .backend
+                .decode_frame(&path, source_frame.as_seconds(frame_rate), output);
+        }
+
+        let backend = Arc::clone(&self.backend);
+        match backend.open_video_stream(&path, output, frame_rate, source_frame) {
+            Ok(mut decoder) => {
+                let frame = decoder.decode_next()?;
+                self.streams.insert(
+                    cache_key,
+                    CachedStream {
+                        decoder: Some(decoder),
+                        last_used: tick,
+                    },
+                );
+                self.evict_streams(cache_key);
+                Ok(frame)
+            },
+            Err(MediaError::StreamingUnavailable) => {
+                self.streams.insert(
+                    cache_key,
+                    CachedStream {
+                        decoder: None,
+                        last_used: tick,
+                    },
+                );
+                self.evict_streams(cache_key);
+                backend.decode_frame(&path, source_frame.as_seconds(frame_rate), output)
+            },
+            Err(error) => Err(error),
+        }
+    }
+
+    fn evict_streams(&mut self, keep: StreamCacheKey) {
+        while self.streams.len() > MAX_STREAMING_DECODERS {
+            let oldest = self
+                .streams
+                .iter()
+                .filter(|(key, _)| **key != keep)
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| *key);
+            let Some(oldest) = oldest else {
+                break;
+            };
+            self.streams.remove(&oldest);
+        }
+    }
+}
+
+fn decode_from_stream(
+    decoder: &mut dyn StreamingVideoDecoder,
+    source_frame: Frame,
+) -> Result<DecodedFrame, MediaError> {
+    let next = decoder.next_frame();
+    if source_frame < next {
+        decoder.seek(source_frame)?;
+    } else if source_frame > next {
+        let skip = source_frame.get().saturating_sub(next.get());
+        if skip <= MAX_STREAM_SKIP_FRAMES {
+            for _ in 0..skip {
+                let _ = decoder.decode_next()?;
+            }
+        } else {
+            decoder.seek(source_frame)?;
+        }
+    }
+    let frame = decoder.decode_next()?;
+    if frame.frame() != source_frame {
+        return Err(MediaError::InvalidMedia(format!(
+            "stream returned frame {}, expected {source_frame}",
+            frame.frame()
+        )));
+    }
+    Ok(frame)
 }
 
 impl FrameSource for MediaFrameSource {
@@ -330,12 +472,30 @@ impl FrameSource for MediaFrameSource {
         output: Resolution,
         frame_rate: FrameRate,
     ) -> Result<DecodedFrame, Self::Error> {
-        let path = self
-            .paths
-            .get(&asset_id)
-            .ok_or(MediaError::AssetNotFound(asset_id))?;
-        self.backend
-            .decode_frame(path, source_frame.as_seconds(frame_rate), output)
+        self.frame_for_key(
+            StreamKey::Asset(asset_id),
+            asset_id,
+            source_frame,
+            output,
+            frame_rate,
+        )
+    }
+
+    fn frame_for_clip(
+        &mut self,
+        clip_id: ClipId,
+        asset_id: AssetId,
+        source_frame: Frame,
+        output: Resolution,
+        frame_rate: FrameRate,
+    ) -> Result<DecodedFrame, Self::Error> {
+        self.frame_for_key(
+            StreamKey::Clip(clip_id),
+            asset_id,
+            source_frame,
+            output,
+            frame_rate,
+        )
     }
 }
 
@@ -381,6 +541,17 @@ where
         frame_rate: FrameRate,
     ) -> Result<DecodedFrame, Self::Error> {
         (**self).frame(asset_id, source_frame, output, frame_rate)
+    }
+
+    fn frame_for_clip(
+        &mut self,
+        clip_id: ClipId,
+        asset_id: AssetId,
+        source_frame: Frame,
+        output: Resolution,
+        frame_rate: FrameRate,
+    ) -> Result<DecodedFrame, Self::Error> {
+        (**self).frame_for_clip(clip_id, asset_id, source_frame, output, frame_rate)
     }
 }
 
@@ -428,7 +599,8 @@ where
         for layer in &plan.video_layers {
             let frame = self
                 .source
-                .frame(
+                .frame_for_clip(
+                    layer.clip_id,
                     layer.asset_id,
                     layer.source_frame,
                     request.output,
@@ -642,8 +814,13 @@ pub trait FrameRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
     use beacon_core::{AssetId, TimeRange};
-    use beacon_media::{MediaAsset, MediaKind};
+    use beacon_media::{
+        AudioBlock, AudioDecoder, AudioProperties, MediaAsset, MediaInfo, MediaKind, MediaProbe,
+        Thumbnail, VideoDecoder, WaveformPeaks,
+    };
     use beacon_project::ProjectSettings;
     use beacon_timeline::{Clip, TrackKind, TransitionKind};
 
@@ -968,6 +1145,184 @@ mod tests {
         let plan = plan_frame(&project, Frame::new(10));
         assert_eq!(plan.audio_layers.len(), 1);
         assert!(plan.video_layers.is_empty());
+    }
+
+    #[derive(Default)]
+    struct StreamStats {
+        opened: usize,
+        seeks: usize,
+        decodes: usize,
+    }
+
+    fn unused_operation() -> MediaError {
+        MediaError::InvalidMedia("operation is not used by this test".to_owned())
+    }
+
+    struct FakeBackend {
+        stats: Arc<Mutex<StreamStats>>,
+        streaming: bool,
+    }
+
+    impl MediaProbe for FakeBackend {
+        fn probe(&self, _path: &std::path::Path) -> Result<MediaInfo, MediaError> {
+            Err(unused_operation())
+        }
+    }
+
+    impl MediaBackend for FakeBackend {
+        fn thumbnail(
+            &self,
+            _path: &std::path::Path,
+            _at_seconds: f64,
+            _max_width: u32,
+        ) -> Result<Thumbnail, MediaError> {
+            Err(unused_operation())
+        }
+
+        fn waveform(
+            &self,
+            _path: &std::path::Path,
+            _buckets: usize,
+        ) -> Result<WaveformPeaks, MediaError> {
+            Err(unused_operation())
+        }
+
+        fn decode_frame(
+            &self,
+            _path: &std::path::Path,
+            _at_seconds: f64,
+            resolution: Resolution,
+        ) -> Result<DecodedFrame, MediaError> {
+            self.stats.lock().expect("stats").decodes += 1;
+            DecodedFrame::new(
+                Frame::ZERO,
+                resolution,
+                vec![0; resolution.pixel_count() as usize * 4],
+            )
+        }
+
+        fn decode_audio(
+            &self,
+            _path: &std::path::Path,
+            _start_seconds: f64,
+            _duration_seconds: f64,
+            _format: AudioProperties,
+        ) -> Result<AudioBlock, MediaError> {
+            Err(unused_operation())
+        }
+
+        fn open_video(&self, _path: &std::path::Path) -> Result<Box<dyn VideoDecoder>, MediaError> {
+            Err(unused_operation())
+        }
+
+        fn open_video_stream(
+            &self,
+            _path: &std::path::Path,
+            resolution: Resolution,
+            _frame_rate: FrameRate,
+            start_frame: Frame,
+        ) -> Result<Box<dyn StreamingVideoDecoder>, MediaError> {
+            if !self.streaming {
+                return Err(MediaError::StreamingUnavailable);
+            }
+            self.stats.lock().expect("stats").opened += 1;
+            Ok(Box::new(FakeStream {
+                next: start_frame,
+                resolution,
+                stats: Arc::clone(&self.stats),
+            }))
+        }
+
+        fn open_audio(&self, _path: &std::path::Path) -> Result<Box<dyn AudioDecoder>, MediaError> {
+            Err(unused_operation())
+        }
+    }
+
+    struct FakeStream {
+        next: Frame,
+        resolution: Resolution,
+        stats: Arc<Mutex<StreamStats>>,
+    }
+
+    impl StreamingVideoDecoder for FakeStream {
+        fn next_frame(&self) -> Frame {
+            self.next
+        }
+
+        fn decode_next(&mut self) -> Result<DecodedFrame, MediaError> {
+            self.stats.lock().expect("stats").decodes += 1;
+            let frame = self.next;
+            self.next = self.next.saturating_add(Frame::new(1));
+            DecodedFrame::new(
+                frame,
+                self.resolution,
+                vec![0; self.resolution.pixel_count() as usize * 4],
+            )
+        }
+
+        fn seek(&mut self, frame: Frame) -> Result<(), MediaError> {
+            self.stats.lock().expect("stats").seeks += 1;
+            self.next = frame;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn media_frame_source_reuses_and_seeks_streams() {
+        let asset = AssetId::new();
+        let clip = ClipId::new();
+        let stats = Arc::new(Mutex::new(StreamStats::default()));
+        let backend = Arc::new(FakeBackend {
+            stats: Arc::clone(&stats),
+            streaming: true,
+        });
+        let mut source = MediaFrameSource::new(
+            backend,
+            HashMap::from([(asset, PathBuf::from("media/asset.mp4"))]),
+        );
+        let output = Resolution::new(1, 1).expect("resolution");
+        let rate = FrameRate::fps_30();
+        for frame in [Frame::ZERO, Frame::new(1), Frame::new(10)] {
+            let decoded = source
+                .frame_for_clip(clip, asset, frame, output, rate)
+                .expect("frame");
+            assert_eq!(decoded.frame(), frame);
+        }
+        {
+            let stats = stats.lock().expect("stats");
+            assert_eq!(stats.opened, 1);
+            assert_eq!(stats.seeks, 0);
+        }
+        source
+            .frame_for_clip(clip, asset, Frame::new(100), output, rate)
+            .expect("seeked frame");
+        assert_eq!(stats.lock().expect("stats").seeks, 1);
+    }
+
+    #[test]
+    fn media_frame_source_falls_back_when_streaming_is_unavailable() {
+        let asset = AssetId::new();
+        let clip = ClipId::new();
+        let stats = Arc::new(Mutex::new(StreamStats::default()));
+        let backend = Arc::new(FakeBackend {
+            stats: Arc::clone(&stats),
+            streaming: false,
+        });
+        let mut source = MediaFrameSource::new(
+            backend,
+            HashMap::from([(asset, PathBuf::from("media/asset.mp4"))]),
+        );
+        let output = Resolution::new(1, 1).expect("resolution");
+        let rate = FrameRate::fps_30();
+        source
+            .frame_for_clip(clip, asset, Frame::ZERO, output, rate)
+            .expect("first frame");
+        source
+            .frame_for_clip(clip, asset, Frame::new(1), output, rate)
+            .expect("second frame");
+        let stats = stats.lock().expect("stats");
+        assert_eq!(stats.opened, 0);
+        assert_eq!(stats.decodes, 2);
     }
 
     #[test]

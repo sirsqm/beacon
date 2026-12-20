@@ -160,6 +160,22 @@ pub trait VideoDecoder: Send {
     fn decode_frame(&mut self, frame: Frame) -> Result<DecodedFrame, MediaError>;
 }
 
+/// A sequential video decoder that keeps a source stream open.
+///
+/// Callers request frames in display order. Seeking restarts the stream at the
+/// requested frame. Implementations may decode ahead internally, but must return
+/// frames in the order reported by [`Self::next_frame`].
+pub trait StreamingVideoDecoder: Send {
+    /// Returns the next frame that [`Self::decode_next`] will produce.
+    fn next_frame(&self) -> Frame;
+
+    /// Decodes the next frame in display order.
+    fn decode_next(&mut self) -> Result<DecodedFrame, MediaError>;
+
+    /// Restarts the stream at a frame.
+    fn seek(&mut self, frame: Frame) -> Result<(), MediaError>;
+}
+
 /// A backend capable of decoding audio.
 pub trait AudioDecoder: Send {
     /// Returns the decoded audio properties.

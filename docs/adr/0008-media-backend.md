@@ -3,7 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-13
 - Extended by: [ADR 0010](0010-playback-render-export.md), which uses the sidecar
-  for scaled preview decode, audio range decode, and export input.
+  for scaled preview decode, audio range decode, and export input, and
+  [ADR 0013](0013-streaming-video-decode.md), which reuses one FFmpeg process
+  for sequential video frames.
 
 ## Context
 
@@ -53,7 +55,8 @@ Strengths:
 Costs:
 
 - Process startup cost per probe, thumbnail, or waveform operation.
-- Not suitable for per-frame real-time playback.
+- A new process per frame is unsuitable for real-time playback. A streaming
+  decoder can reuse one process, but still lacks in-process packet access.
 - Requires shipping or installing FFmpeg at runtime.
 - Progress and cancellation are coarser than in-process decoding.
 
@@ -82,13 +85,15 @@ The backend is responsible for:
 - decoding thumbnails and preview frames with `ffmpeg` to raw RGBA;
 - extracting waveform peaks from mono `f32le` audio, streamed in fixed-size
   chunks so long files do not load their full audio into memory;
-- opening sidecar-backed video and audio decoders for non-real-time use.
+- opening sidecar-backed video and audio decoders, including sequential
+  streaming video decode through ADR 0013.
 
 All callers use the backend-neutral traits in `beacon-media`:
 
 - `MediaProbe`
 - `MediaBackend`
 - `VideoDecoder`
+- `StreamingVideoDecoder`
 - `AudioDecoder`
 
 `AudioDecoder::decode_range` receives the project frame rate explicitly so a
@@ -120,5 +125,6 @@ replace the FFmpeg binaries.
 
 - Beacon builds without FFmpeg development libraries.
 - Media import, thumbnails, and waveforms work on both primary platforms.
-- Real-time playback still requires a later bindings backend.
+- Sequential preview and export decode reuse one process per active clip.
+- The lowest-latency playback path still requires a later bindings backend.
 - The sidecar process boundary is explicit, testable, and replaceable.

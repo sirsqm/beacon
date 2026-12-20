@@ -104,8 +104,9 @@ Editing decisions use frames.
 - Clips have non-zero duration and non-empty names.
 - Locked tracks reject structural edits.
 - Effect IDs are unique within a clip.
-- Transitions only join adjacent clips on video tracks. Their duration fits the
-  outgoing clip and the incoming clip's source handles.
+- Transitions only join adjacent clips on video or audio tracks, and the
+  transition kind must match the track kind. Their duration fits the outgoing
+  clip and the incoming clip's source handles.
 - Structural edits prune transitions that no longer satisfy those conditions.
 - `Timeline::validate` checks invariants after deserialization.
 
@@ -117,15 +118,20 @@ chains. Cross dissolves expand into two layers with complementary opacity. The
 incoming layer samples source handles before its timeline in point.
 `CpuCompositor` consumes a `FrameSource`, decodes each layer at the requested
 output resolution, applies layer and effect opacity, brightness/saturation, and
-affine transforms, then blends the layers bottom to top. `RgbaHistogram` derives scope counts from the finished
-frame. `MediaFrameSource` adapts a `MediaBackend` and the project media paths to
-that trait. A future GPU renderer can consume the same `RenderPlan`.
+affine transforms, then blends the layers bottom to top. `RgbaHistogram` derives
+scope counts from the finished frame. `MediaFrameSource` adapts a `MediaBackend`
+and the project media paths to that trait. It keeps a bounded per-clip cache of
+streaming decoders, reuses sequential frames, and falls back to per-frame decode
+when a backend cannot stream. A future GPU renderer can consume the same
+`RenderPlan`.
 
 `beacon-audio` provides deterministic buffer arithmetic, gain, and
 `mix_timeline`. The mixer walks audio tracks in order, applies track mute/solo,
 clip enablement, `audio-gain`, and source offsets, converts frame boundaries to
-sample positions, then mixes decoded ranges into one interleaved buffer.
-`MediaAudioSource` adapts a `MediaBackend` to the mixer.
+sample positions, then mixes decoded ranges into one interleaved buffer. Audio
+crossfades add the incoming clip's source handle as a separate segment and apply
+constant-power fade envelopes per sample. `MediaAudioSource` adapts a
+`MediaBackend` to the mixer.
 
 `beacon-playback` owns real-time concerns: a fallback `PlaybackClock`, a
 single-thread `RenderWorker` that composites frames asynchronously, and an
@@ -138,17 +144,21 @@ stops audio when playback ends or the timeline changes.
 ## Media boundary
 
 `beacon-media` owns asset metadata, the media library, and backend-neutral
-traits: `MediaProbe`, `MediaBackend`, `VideoDecoder`, and `AudioDecoder`. It also
-provides a bounded worker that executes probe, thumbnail, preview-frame, and
-waveform jobs and returns typed events to the caller.
+traits: `MediaProbe`, `MediaBackend`, `VideoDecoder`, `StreamingVideoDecoder`,
+and `AudioDecoder`. It also provides a bounded worker that executes probe,
+thumbnail, preview-frame, and waveform jobs and returns typed events to the
+caller.
 
 The default backend is the FFmpeg sidecar (`FfmpegSidecar`). It shells out to
 `ffmpeg` and `ffprobe`, so Beacon builds without FFmpeg development headers and
 keeps codec FFI out of the crate graph. The sidecar handles ingestion, scaled
-preview decode, audio range decode, and export input. It is not a streaming
-decoder, so preview playback drops frames when a decode cannot keep up; a future
-FFmpeg bindings backend will implement the same traits for lower-latency
-playback. See [ADR 0008](../adr/0008-media-backend.md).
+preview decode, audio range decode, and export input. Sequential video frames
+use a long-lived FFmpeg process that writes scaled RGBA at the requested frame
+rate, so preview and export do not start a process per frame. Preview playback
+still drops frames when decode cannot keep up; a future FFmpeg bindings backend
+can implement the same traits for lower-latency playback. See
+[ADR 0008](../adr/0008-media-backend.md) and
+[ADR 0013](../adr/0013-streaming-video-decode.md).
 
 The desktop preview submits the current `RenderPlan` to the playback render
 worker and displays the latest completed composite. During playback the audio

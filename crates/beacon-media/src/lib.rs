@@ -16,7 +16,10 @@ mod media;
 mod probe;
 mod worker;
 
-pub use decode::{AudioBlock, AudioDecoder, DecodedFrame, Thumbnail, VideoDecoder, WaveformPeaks};
+pub use decode::{
+    AudioBlock, AudioDecoder, DecodedFrame, StreamingVideoDecoder, Thumbnail, VideoDecoder,
+    WaveformPeaks,
+};
 pub use error::MediaError;
 #[cfg(feature = "ffmpeg-sidecar")]
 pub use ffmpeg::FfmpegSidecar;

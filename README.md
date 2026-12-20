@@ -34,8 +34,8 @@ kinds, advanced colour, and a native codec stack remain roadmap work.
 - Frame-accurate time, typed identifiers, and validated timeline edits,
   including split, trim, roll, ripple trim, slide, move, duplicate, ripple
   delete, source slip, single-clip copy/cut/paste, markers, in/out points,
-  ripple range deletion, clip-edge snapping, and cross-dissolve transitions
-  between adjacent video clips.
+  ripple range deletion, clip-edge snapping, and cross-dissolve or
+  constant-power audio-crossfade transitions between adjacent clips.
 - Track controls for mute, solo, lock, and composite-order reordering.
 - Project documents with versioned JSON serialization, round-trip tests, and
   media paths that stay portable when media lives under the project directory.
@@ -46,13 +46,15 @@ kinds, advanced colour, and a native codec stack remain roadmap work.
   stdio server with project open/save, undo/redo, command validation, effect
   discovery, and read-only resources.
 - Real media import through an FFmpeg sidecar: probing, metadata, thumbnails,
-  waveform peaks, decoded preview frames, and background worker execution.
+  waveform peaks, decoded preview frames, sequential streaming video decode,
+  and background worker execution.
 - A real-time preview path with an audio-master playback clock (with a
   wall-clock fallback), asynchronous CPU compositor, multi-layer blending,
   opacity/brightness/saturation/transform effects, a histogram scope, and
   peak/RMS meters. Frames are dropped when rendering cannot keep up.
-- Timeline audio mixing with track mute/solo, clip gain, and device output
-  through `cpal`, mixed at the device's native sample rate and channel count.
+- Timeline audio mixing with track mute/solo, clip gain, constant-power audio
+  crossfades, and device output through `cpal`, mixed at the device's native
+  sample rate and channel count.
 - Background H.264/AAC MP4 export through FFmpeg with progress and cancellation.
 - Native open/save/import/export file dialogs.
 - A native desktop shell built with `eframe`/`egui` and `wgpu`:
@@ -62,7 +64,8 @@ kinds, advanced colour, and a native codec stack remain roadmap work.
   interactive timeline with scrubbing, selection, previous/next clip navigation,
   zoom-to-fit, dragging, splitting, trimming, roll edits, ripple trimming, slide
   edits, duplication, ripple deletion, source slipping, copy/cut/paste, markers,
-  cross-dissolve transitions with duration editing, in/out range selection,
+  cross-dissolve and audio-crossfade transitions with duration editing, in/out
+  range selection,
   ripple range deletion, work-range playback with optional looping, snapping,
   and track controls.
 - Keyboard shortcuts for playback, navigation, editing, clipboard, markers, and
@@ -73,17 +76,16 @@ kinds, advanced colour, and a native codec stack remain roadmap work.
 
 Yes, for focused timeline assembly, preview, and short-form export. You can
 launch the desktop app, import real media, place clips, trim and split them,
-reorder and solo tracks, animate effect parameters, add cross dissolves between
-adjacent clips, edit markers, set a work range, copy and paste clips, play a
-composited preview with audio, export an H.264/AAC MP4, save and reload a
-project, and inspect the editing state through MCP.
+reorder and solo tracks, animate effect parameters, add cross dissolves or audio
+crossfades between adjacent clips, edit markers, set a work range, copy and
+paste clips, play a composited preview with audio, export an H.264/AAC MP4, save
+and reload a project, and inspect the editing state through MCP.
 
 It is not yet a complete replacement for a professional NLE. The preview uses a
-CPU compositor and an FFmpeg sidecar that decodes one frame per request, so
-playback drops frames when decoding cannot keep up. Audio is pre-mixed for the
-selected range before playback starts. GPU compositing, more transition kinds,
-audio crossfades, advanced colour, subtitles, proxy media, and a native codec
-stack are still roadmap work.
+CPU compositor and streaming FFmpeg sidecar decoders, but playback still drops
+frames when decoding cannot keep up. Audio is pre-mixed for the selected range
+before playback starts. GPU compositing, more transition kinds, advanced colour,
+subtitles, proxy media, and a native codec stack are still roadmap work.
 Treat the current application as a working editing foundation rather than a
 finished production tool.
 
@@ -91,18 +93,19 @@ finished production tool.
 
 - Preview compositing is CPU-based; the render worker drops frames rather than
   blocking the UI.
-- The FFmpeg sidecar decodes per frame and is not a low-latency streaming
+- The FFmpeg sidecar streams sequential video frames through one process per
+  active clip, but it is still a process boundary rather than an in-process
   decoder. Long or high-resolution timelines may play below real time.
 - Audio is mixed once for the playback range before the device stream starts, so
   very long ranges can pause briefly when playback begins. Playback uses the
   audio device clock while a stream is active and the wall clock otherwise.
 - Export renders on a background thread but uses the same CPU compositor and
-  per-frame sidecar decoding. It is correct, observable, and cancellable, not
-  yet the fastest path.
+  sidecar decoding. It is correct, observable, and cancellable, not yet the
+  fastest path.
 - Effects are limited to the built-in opacity, brightness, saturation,
-  transform, and audio-gain definitions. The only transition is a video
-  cross dissolve; audio crossfades and other transition kinds are not
-  implemented yet.
+  transform, and audio-gain definitions. Transitions are limited to video cross
+  dissolves and constant-power audio crossfades; other kinds are not implemented
+  yet.
 - The only tested export preset is H.264/AAC in MP4. The settings model already
   validates other container/codec combinations, but those paths need dedicated
   fixtures and regression tests.
@@ -143,11 +146,11 @@ on the UI, and the UI does not own editing state. Every editing mutation is a
 | --- | --- |
 | `beacon-core` | Typed IDs, frame-accurate time, ranges, resolutions, core errors |
 | `beacon-effects` | Effect definitions, parameter schemas, registry |
-| `beacon-media` | Media metadata, probing, thumbnails, scaled preview decode, audio range decode, waveforms, decoder traits, worker |
-| `beacon-audio` | Audio formats, buffers, gain, timeline mixer, media audio source |
-| `beacon-timeline` | Tracks, clips, overlap validation, trim/split/move/duplicate/ripple/slip/slide operations |
+| `beacon-media` | Media metadata, probing, thumbnails, scaled and streaming video decode, audio range decode, waveforms, decoder traits, worker |
+| `beacon-audio` | Audio formats, buffers, gain, timeline mixer with audio crossfades, media audio source |
+| `beacon-timeline` | Tracks, clips, transitions, overlap validation, trim/split/move/duplicate/ripple/slip/slide operations |
 | `beacon-project` | Project settings, document model, versioned JSON persistence |
-| `beacon-render` | Frame planning, preview quality, CPU compositor, transforms, histogram, frame source |
+| `beacon-render` | Frame planning, preview quality, CPU compositor, transforms, histogram, streaming frame source |
 | `beacon-playback` | Audio-master playback clock, asynchronous preview renderer, `cpal` audio output, meters |
 | `beacon-export` | Export presets, validation, FFmpeg export runner, job lifecycle |
 | `beacon-command` | Serializable editing commands, results, undo/redo editor |
