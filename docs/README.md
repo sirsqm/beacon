@@ -31,6 +31,7 @@ Start here if you are new to the repository.
 - [ADR 0012](adr/0012-transitions.md) — video and audio transitions as edit-point effects.
 - [ADR 0013](adr/0013-streaming-video-decode.md) — streaming video decode through the media backend.
 - [ADR 0014](adr/0014-export-queue.md) — in-memory export queue with retry and history.
+- [ADR 0015](adr/0015-command-groups-and-multi-selection.md) — atomic command groups, multi-selection, and history.
 
 ## Planning
 

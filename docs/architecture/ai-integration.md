@@ -33,7 +33,7 @@ editing. Project open and save are session operations, not editing commands.
 
 ## Tool catalog
 
-`beacon_ai::tool_catalog()` returns nine tools:
+`beacon_ai::tool_catalog()` returns twelve tools:
 
 | Tool | Purpose |
 | --- | --- |
@@ -42,6 +42,9 @@ editing. Project open and save are session operations, not editing commands.
 | `beacon_list_effects` | Discover built-in effect types, parameter ranges, and defaults |
 | `beacon_execute_command` | Apply one validated, undoable command |
 | `beacon_validate_command` | Validate a command without mutating the project or history |
+| `beacon_execute_commands` | Apply a command group atomically as one undo step |
+| `beacon_validate_commands` | Validate a command group without mutating the project or history |
+| `beacon_get_history` | Return labelled undo and redo entries |
 | `beacon_undo` | Undo the most recent command |
 | `beacon_redo` | Redo the most recently undone command |
 | `beacon_open_project` | Load a project file and replace the editor session |
@@ -76,6 +79,22 @@ locked tracks, and source overruns return errors without mutating the project.
 `beacon_validate_command` runs the same validation against a disposable copy of
 the project and returns `{"valid": true, "result": …}` or
 `{"valid": false, "error": …}`, so an agent can check an edit before applying it.
+`beacon_execute_commands` takes the same command objects in an array:
+
+```json
+{
+  "commands": [
+    { "command": "add_clip", "track_id": "…", "asset_id": "…", "name": "A", "start": 0, "duration": 90, "source_start": 0 },
+    { "command": "add_clip", "track_id": "…", "asset_id": "…", "name": "B", "start": 90, "duration": 90, "source_start": 0 }
+  ]
+}
+```
+
+The group is applied against one snapshot, recorded as one undo entry, and rolled
+back completely if any command fails. `beacon_validate_commands` performs the
+same dry run. `beacon_get_history` returns labelled undo and redo entries so an
+agent can inspect what a later undo will reverse.
+
 Effect keyframes are part of the project snapshot and are edited with
 `set_effect_keyframe`, `remove_effect_keyframe`, and `clear_effect_keyframes`.
 Track transitions are exposed in the same snapshot and edited with
@@ -102,7 +121,8 @@ point. `beacon_open_project` replaces the session's project.
 ## Safety requirements
 
 - All commands are validated before mutation.
-- Commands are atomic; failures restore the previous project snapshot.
+- Single commands and command groups are atomic; failures restore the previous
+  project snapshot and do not add a history entry.
 - File paths from tools are untrusted input and are passed to the project loader
   or saver without shell expansion.
 - The MCP server exposes no shell and no general-purpose filesystem access; its

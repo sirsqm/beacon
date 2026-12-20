@@ -59,3 +59,42 @@ impl CommandResult {
         self
     }
 }
+
+/// A machine-readable summary of a successful command group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandBatchResult {
+    /// Human-readable summary suitable for a status bar or tool response.
+    pub summary: String,
+    /// Results in command order.
+    pub results: Vec<CommandResult>,
+    /// Entities created by the group.
+    pub created: Vec<EntityRef>,
+    /// Entities removed by the group.
+    pub removed: Vec<EntityRef>,
+}
+
+impl CommandBatchResult {
+    /// Combines command results into one batch result.
+    #[must_use]
+    pub fn from_results(results: Vec<CommandResult>) -> Self {
+        let summary = if results.len() == 1 {
+            results[0].summary.clone()
+        } else {
+            format!("Applied {} commands", results.len())
+        };
+        let created = results
+            .iter()
+            .flat_map(|result| result.created.iter().copied())
+            .collect();
+        let removed = results
+            .iter()
+            .flat_map(|result| result.removed.iter().copied())
+            .collect();
+        Self {
+            summary,
+            results,
+            created,
+            removed,
+        }
+    }
+}

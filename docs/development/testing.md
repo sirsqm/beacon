@@ -33,9 +33,11 @@ Each crate contains focused unit tests next to the code:
   cancellation, and FFmpeg export of generated video-only and video-plus-audio
   fixtures.
 - `beacon-command`: command serialization, slide/slip/roll/ripple semantics,
-  undo/redo, and atomic failures.
+  atomic command groups, history labels and depth jumps, undo/redo, and atomic
+  failures.
 - `beacon-ai`: catalog shape, snapshots, tool dispatch, effect discovery,
-  invalid arguments, and project open/save tools.
+  invalid arguments, grouped commands, history inspection, and project open/save
+  tools.
 - `beacon-mcp`: JSON-RPC parsing, protocol negotiation, tool listing and calls,
   notifications, and project open/save over the server API.
 
@@ -64,8 +66,9 @@ through `MediaAudioSource`, composite, and encode with FFmpeg.
 
 Widget-level snapshot tests are not part of the foundation. UI state transitions
 that do not need a display are tested directly, including command dispatch,
-failed-command atomicity, track compatibility, selection cleanup, work-range
-playback bounds, and looping.
+multi-selection toggling, batch delete/copy/paste/duplicate/move, grouped undo
+behavior, failed-command atomicity, track compatibility, selection cleanup,
+work-range playback bounds, and looping.
 
 ## Running
 

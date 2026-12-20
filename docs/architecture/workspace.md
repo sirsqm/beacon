@@ -97,19 +97,22 @@ are modelled and validated but require dedicated regression fixtures.
 
 ### `beacon-command`
 
-`Command` enum, `CommandResult`, `CommandError`, and `Editor` with snapshot-based
-undo/redo. Timeline operations include split, trim, roll, ripple trim, move,
-duplicate, insert/copy, ripple delete, source slip, slide, track mute/solo/lock,
-track reordering, marker management, in/out work-range selection, and ripple
-range deletion. Effect parameter keyframes are edited through the same command
-path. This is the only supported editing mutation path.
+`Command` enum, `CommandResult`, `CommandBatchResult`, `CommandError`, and
+`Editor` with snapshot-based undo/redo. `Editor::execute_group` applies commands
+atomically as one history entry and rolls back on failure. History entries carry
+summaries and command counts, with depth jumps for the history UI. Timeline
+operations include split, trim, roll, ripple trim, move, duplicate, insert/copy,
+ripple delete, source slip, slide, track mute/solo/lock, track reordering, marker
+management, in/out work-range selection, and ripple range deletion. Effect
+parameter keyframes are edited through the same command path. This is the only
+supported editing mutation path.
 
 ### `beacon-ai`
 
 MCP protocol constants, `ToolDescriptor`, `ToolResponse`, `tool_catalog`,
 `server_manifest`, `project_snapshot`, and `execute_tool`. It translates JSON
-tool calls into commands, exposes effect discovery, and exposes validation and
-undo/redo tools.
+tool calls into commands and command groups, exposes effect discovery, validates
+single commands and groups, and exposes history and undo/redo tools.
 
 ### `beacon-mcp`
 
@@ -127,8 +130,9 @@ dispatches `TimelineAction`s back to the app. The media bin
 manages track state and unused-asset removal. The inspector edits clip names,
 project settings, and effect keyframes at the playhead. Playback can loop within
 the work range, starts audio when the timeline has audio clips, and stops when
-the user seeks or edits. The toolbar starts a background export and shows
-progress or a cancel action.
+the user seeks or edits. The timeline supports multi-selection, grouped dragging,
+and batch edits. The History window shows labelled undo and redo entries. The
+toolbar starts a background export and shows progress or a cancel action.
 
 ### `beacon-app`
 

@@ -50,6 +50,9 @@ The catalog comes from `beacon_ai::tool_catalog()`:
 | `beacon_list_effects` | Discover built-in effect types, parameter ranges, and defaults |
 | `beacon_execute_command` | Apply one validated, undoable command |
 | `beacon_validate_command` | Validate a command without mutating the project or history |
+| `beacon_execute_commands` | Apply a command group atomically as one undo step |
+| `beacon_validate_commands` | Validate a command group without mutating the project or history |
+| `beacon_get_history` | Return labelled undo and redo entries |
 | `beacon_undo` | Undo the most recent command |
 | `beacon_redo` | Redo the most recently undone command |
 | `beacon_open_project` | Load a project file and replace the current editor session |
@@ -67,7 +70,7 @@ Read-only resources expose project state without a tool call:
 | `beacon://project` | Settings, duration, work range, tracks, clips, transitions, effects, markers, and media |
 | `beacon://timeline` | Timeline duration, in/out points, tracks, clips, transitions, effects, and markers |
 | `beacon://media` | Imported media assets and metadata |
-| `beacon://commands` | Structured command names accepted by `beacon_execute_command` |
+| `beacon://commands` | Structured command names accepted by `beacon_execute_command` and `beacon_execute_commands` |
 
 `resources/list` returns the catalog and `resources/read` returns one
 `application/json` text item.
@@ -93,8 +96,10 @@ Requests without an `id` are treated as notifications and produce no response.
 {"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"beacon://project"}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"beacon_validate_command","arguments":{"command":{"command":"add_clip","track_id":"…","asset_id":"…","name":"Opening shot","start":0,"duration":150,"source_start":0}}}}
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"beacon_execute_command","arguments":{"command":{"command":"add_clip","track_id":"…","asset_id":"…","name":"Opening shot","start":0,"duration":150,"source_start":0}}}}
-{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"beacon_undo","arguments":{}}}
-{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"beacon_save_project","arguments":{"path":"C:\\Projects\\demo.json"}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"beacon_execute_commands","arguments":{"commands":[{"command":"add_clip","track_id":"…","asset_id":"…","name":"A","start":0,"duration":90,"source_start":0},{"command":"add_clip","track_id":"…","asset_id":"…","name":"B","start":90,"duration":90,"source_start":0}]}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"beacon_get_history","arguments":{}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"beacon_undo","arguments":{}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"beacon_save_project","arguments":{"path":"C:\\Projects\\demo.json"}}}
 ```
 
 A client normally performs `initialize`, sends
@@ -109,6 +114,9 @@ this ordering, but clients should follow the protocol.
 - The server does not attach to a running desktop instance. Use the project file
   as the synchronization point, or open the file after the server saves it.
 - `beacon_undo` and `beacon_redo` operate on the session's editing history.
+- `beacon_execute_commands` applies a group as one history entry; if any command
+  fails, the group rolls back.
+- `beacon_get_history` returns the labelled undo and redo stacks.
 
 ## Security boundaries
 
@@ -124,7 +132,7 @@ this ordering, but clients should follow the protocol.
 
 ## Future work
 
-- Command grouping and human approval flows.
+- Human approval and audit flows for destructive operations.
 - A local socket for live synchronization with the desktop application.
 - Approval and audit hooks for destructive operations.
 - A render/export tool once the export backend exists.

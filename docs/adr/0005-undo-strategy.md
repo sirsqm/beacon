@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-13
+- Revised by: [ADR 0015](0015-command-groups-and-multi-selection.md) (atomic command groups and history labels)
 
 ## Context
 
@@ -28,7 +29,7 @@ are exposed as simple boolean-returning operations.
 - Memory use grows with history depth and project size.
 - Very large projects or high-frequency edits may need a more compact strategy.
 - Undo is document-wide rather than selection-aware.
-- Command grouping and coalescing are future work.
+- Command grouping was added by ADR 0015; coalescing remains future work.
 
 ## Alternatives considered
 

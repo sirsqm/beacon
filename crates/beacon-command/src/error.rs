@@ -53,4 +53,13 @@ pub enum CommandError {
     /// The command is structurally invalid.
     #[error("invalid command: {0}")]
     Invalid(String),
+    /// A command inside a group failed after earlier commands had applied.
+    #[error("command {index} in group failed: {source}")]
+    GroupFailed {
+        /// Zero-based index of the failing command.
+        index: usize,
+        /// Underlying command error.
+        #[source]
+        source: Box<CommandError>,
+    },
 }

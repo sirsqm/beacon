@@ -245,7 +245,7 @@ fn resource_catalog() -> Value {
         {
             "uri": COMMANDS_RESOURCE,
             "name": "Command names",
-            "description": "Structured editing commands accepted by beacon_execute_command.",
+            "description": "Structured editing commands accepted by beacon_execute_command and beacon_execute_commands.",
             "mimeType": "application/json"
         }
     ])
@@ -290,7 +290,7 @@ fn initialize_result(params: &Value) -> Value {
             "name": "beacon",
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "Use beacon_get_project or the beacon://project resource to inspect state, beacon_list_commands before editing, beacon_validate_command to preview an edit without changing the project, beacon_execute_command to apply it, beacon_undo/beacon_redo to navigate history, and beacon_save_project to persist changes."
+        "instructions": "Use beacon_get_project or the beacon://project resource to inspect state, beacon_list_commands before editing, beacon_validate_command or beacon_validate_commands to preview edits without changing the project, beacon_execute_command or beacon_execute_commands to apply them, beacon_get_history to inspect labelled undo/redo entries, beacon_undo/beacon_redo to navigate history, and beacon_save_project to persist changes."
     })
 }
 
@@ -419,6 +419,16 @@ mod tests {
         assert!(
             tools
                 .iter()
+                .any(|tool| tool["name"] == "beacon_execute_commands")
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool["name"] == "beacon_get_history")
+        );
+        assert!(
+            tools
+                .iter()
                 .any(|tool| tool["name"] == "beacon_list_effects")
         );
     }
@@ -499,6 +509,68 @@ mod tests {
             server.editor().project().timeline().duration(),
             Frame::new(60)
         );
+    }
+
+    #[test]
+    fn tool_calls_execute_command_groups_atomically() {
+        let (mut server, asset_id) = server();
+        let track = server.editor().project().timeline().tracks()[0].id();
+        let response = call(
+            &mut server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "beacon_execute_commands",
+                    "arguments": {
+                        "commands": [
+                            {
+                                "command": "add_clip",
+                                "track_id": track,
+                                "asset_id": asset_id,
+                                "name": "first",
+                                "start": 0,
+                                "duration": 30,
+                                "source_start": 0
+                            },
+                            {
+                                "command": "add_clip",
+                                "track_id": track,
+                                "asset_id": asset_id,
+                                "name": "second",
+                                "start": 30,
+                                "duration": 30,
+                                "source_start": 30
+                            }
+                        ]
+                    }
+                }
+            }),
+        );
+        assert_eq!(response["result"]["isError"], false);
+        assert_eq!(server.editor().undo_depth(), 1);
+        assert_eq!(
+            server.editor().project().timeline().duration(),
+            Frame::new(60)
+        );
+
+        let history = call(
+            &mut server,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "beacon_get_history",
+                    "arguments": {}
+                }
+            }),
+        );
+        let text = history["result"]["content"][0]["text"]
+            .as_str()
+            .expect("history text");
+        assert!(text.contains("Applied 2 commands"));
     }
 
     #[test]

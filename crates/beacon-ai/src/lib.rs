@@ -202,6 +202,73 @@ pub fn tool_catalog() -> Vec<ToolDescriptor> {
             }),
         },
         ToolDescriptor {
+            name: "beacon_execute_commands".to_owned(),
+            description: "Apply a group of structured editing commands atomically. \
+                          The whole group is one undo step and is rolled back if any command fails."
+                .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "commands": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "description": "A Beacon command object.",
+                            "required": ["command"],
+                            "properties": {
+                                "command": {
+                                    "type": "string",
+                                    "enum": COMMAND_NAMES
+                                }
+                            },
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "required": ["commands"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "beacon_validate_commands".to_owned(),
+            description: "Validate and preview a command group without mutating the project \
+                          or history. Returns the batch result when every command is valid."
+                .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "commands": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "description": "A Beacon command object.",
+                            "required": ["command"],
+                            "properties": {
+                                "command": {
+                                    "type": "string",
+                                    "enum": COMMAND_NAMES
+                                }
+                            },
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "required": ["commands"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
+            name: "beacon_get_history".to_owned(),
+            description: "Return the undo and redo stacks with command summaries.".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolDescriptor {
             name: "beacon_undo".to_owned(),
             description: "Undo the most recent editing command.".to_owned(),
             input_schema: json!({
@@ -340,6 +407,29 @@ pub fn execute_tool(
                 }))?)),
             }
         },
+        "beacon_execute_commands" => {
+            let commands = tool_commands(name, arguments)?;
+            let result = editor.execute_group(&commands)?;
+            Ok(ToolResponse::text(serde_json::to_string_pretty(&result)?))
+        },
+        "beacon_validate_commands" => {
+            let commands = tool_commands(name, arguments)?;
+            let mut preview = Editor::new(editor.project().clone());
+            match preview.execute_group(&commands) {
+                Ok(result) => Ok(ToolResponse::text(serde_json::to_string_pretty(&json!({
+                    "valid": true,
+                    "result": result
+                }))?)),
+                Err(error) => Ok(ToolResponse::text(serde_json::to_string_pretty(&json!({
+                    "valid": false,
+                    "error": error.to_string()
+                }))?)),
+            }
+        },
+        "beacon_get_history" => {
+            let history = editor.history();
+            Ok(ToolResponse::text(serde_json::to_string_pretty(&history)?))
+        },
         "beacon_undo" => {
             if editor.undo() {
                 Ok(ToolResponse::text("Undid the most recent command."))
@@ -370,6 +460,32 @@ pub fn execute_tool(
         },
         other => Err(AiError::UnknownTool(other.to_owned())),
     }
+}
+
+fn tool_commands(tool: &str, arguments: &Value) -> Result<Vec<Command>, AiError> {
+    let commands = arguments
+        .get("commands")
+        .and_then(Value::as_array)
+        .ok_or_else(|| AiError::InvalidArguments {
+            tool: tool.to_owned(),
+            message: "missing `commands` array".to_owned(),
+        })?;
+    if commands.is_empty() {
+        return Err(AiError::InvalidArguments {
+            tool: tool.to_owned(),
+            message: "`commands` must contain at least one command".to_owned(),
+        });
+    }
+    commands
+        .iter()
+        .cloned()
+        .map(|value| {
+            serde_json::from_value(value).map_err(|error| AiError::InvalidArguments {
+                tool: tool.to_owned(),
+                message: error.to_string(),
+            })
+        })
+        .collect()
 }
 
 fn tool_path<'a>(tool: &str, arguments: &'a Value) -> Result<&'a str, AiError> {
@@ -528,6 +644,9 @@ mod tests {
                 "beacon_list_effects",
                 "beacon_execute_command",
                 "beacon_validate_command",
+                "beacon_execute_commands",
+                "beacon_validate_commands",
+                "beacon_get_history",
                 "beacon_undo",
                 "beacon_redo",
                 "beacon_open_project",
@@ -878,6 +997,84 @@ mod tests {
         assert!(opened.project().media().get(asset_id).is_some());
         assert_eq!(opened.project().timeline().duration(), Frame::new(60));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn execute_commands_tool_groups_edits_atomically() {
+        let (mut editor, asset_id) = editor();
+        let track = editor.project().timeline().tracks()[0].id();
+        let arguments = json!({
+            "commands": [
+                {
+                    "command": "add_clip",
+                    "track_id": track,
+                    "asset_id": asset_id,
+                    "name": "first",
+                    "start": 0,
+                    "duration": 40,
+                    "source_start": 0
+                },
+                {
+                    "command": "add_clip",
+                    "track_id": track,
+                    "asset_id": asset_id,
+                    "name": "second",
+                    "start": 40,
+                    "duration": 40,
+                    "source_start": 40
+                }
+            ]
+        });
+        let response =
+            execute_tool(&mut editor, "beacon_execute_commands", &arguments).expect("group tool");
+        assert!(!response.is_error);
+        assert_eq!(editor.project().timeline().duration(), Frame::new(80));
+        assert_eq!(editor.undo_depth(), 1);
+
+        let history =
+            execute_tool(&mut editor, "beacon_get_history", &json!({})).expect("history tool");
+        assert!(!history.is_error);
+        assert!(history.content[0].text.contains("Applied 2 commands"));
+
+        execute_tool(&mut editor, "beacon_undo", &json!({})).expect("undo");
+        assert_eq!(editor.project().timeline().duration(), Frame::ZERO);
+    }
+
+    #[test]
+    fn validate_commands_reports_group_failures_without_mutating() {
+        let (mut editor, asset_id) = editor();
+        let track = editor.project().timeline().tracks()[0].id();
+        let response = execute_tool(
+            &mut editor,
+            "beacon_validate_commands",
+            &json!({
+                "commands": [
+                    {
+                        "command": "add_clip",
+                        "track_id": track,
+                        "asset_id": asset_id,
+                        "name": "first",
+                        "start": 0,
+                        "duration": 40,
+                        "source_start": 0
+                    },
+                    {
+                        "command": "add_clip",
+                        "track_id": track,
+                        "asset_id": asset_id,
+                        "name": "overlap",
+                        "start": 0,
+                        "duration": 40,
+                        "source_start": 0
+                    }
+                ]
+            }),
+        )
+        .expect("validate group");
+        assert!(!response.is_error);
+        assert!(response.content[0].text.contains("\"valid\": false"));
+        assert_eq!(editor.project().timeline().duration(), Frame::ZERO);
+        assert!(!editor.can_undo());
     }
 
     #[test]

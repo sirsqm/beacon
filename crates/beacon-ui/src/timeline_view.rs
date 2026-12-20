@@ -28,13 +28,15 @@ pub(crate) struct ClipDrag {
     pub origin_start: Frame,
     /// Pointer frame when the drag began.
     pub pointer_origin_frame: Frame,
+    /// Whether the drag began with an additive-selection modifier.
+    pub additive: bool,
 }
 
 /// Current clip and transition selection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TimelineSelection {
-    /// Selected clip and owning track.
-    pub clip: Option<(TrackId, ClipId)>,
+    /// Selected clips and their owning tracks.
+    pub clips: Vec<(TrackId, ClipId)>,
     /// Selected transition and owning track.
     pub transition: Option<(TrackId, TransitionId)>,
 }
@@ -52,6 +54,8 @@ pub(crate) enum TimelineAction {
         clip_id: ClipId,
         /// Frame under the pointer.
         frame: Frame,
+        /// Whether Shift or Command was held.
+        additive: bool,
     },
     /// Start dragging a clip.
     BeginClipDrag(ClipDrag),
@@ -86,7 +90,7 @@ pub(crate) fn fit_pixels_per_second(
     (usable / seconds).clamp(20.0, 240.0)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct TimelineGeometry {
     rect: Rect,
     timeline_left: f32,
@@ -132,17 +136,17 @@ pub(crate) fn show(
             };
             painter.rect_filled(geometry.rect, CornerRadius::ZERO, TIMELINE_BG);
 
-            paint_ruler(&painter, geometry, duration_seconds);
+            paint_ruler(&painter, &geometry, duration_seconds);
             if let Some(range) = project.timeline().work_range() {
-                paint_work_range(&painter, geometry, range);
+                paint_work_range(&painter, &geometry, range);
             }
             for (index, track) in tracks.iter().enumerate() {
-                paint_track(&painter, geometry, index, track);
-                paint_transitions(&painter, geometry, index, track);
+                paint_track(&painter, &geometry, index, track);
+                paint_transitions(&painter, &geometry, index, track);
             }
-            paint_markers(&painter, geometry, project.timeline().markers());
+            paint_markers(&painter, &geometry, project.timeline().markers());
             if let Some(range) = project.timeline().work_range() {
-                paint_work_range_edges(&painter, geometry, range);
+                paint_work_range_edges(&painter, &geometry, range);
             }
             if let Some(drag) = drag
                 && let Some(pointer) = response
@@ -150,13 +154,13 @@ pub(crate) fn show(
                     .or_else(|| response.interact_pointer_pos())
             {
                 let (new_start, guide) =
-                    dragged_start(project, playhead, drag, pointer.x, geometry, snap_enabled);
-                paint_ghost(&painter, geometry, project, drag, new_start);
+                    dragged_start(project, playhead, drag, pointer.x, &geometry, snap_enabled);
+                paint_ghost(&painter, &geometry, project, drag, new_start);
                 if let Some(guide) = guide {
-                    paint_snap_guide(&painter, geometry, guide);
+                    paint_snap_guide(&painter, &geometry, guide);
                 }
             }
-            paint_playhead(&painter, geometry, playhead);
+            paint_playhead(&painter, &geometry, playhead);
 
             if tracks.is_empty() {
                 painter.text(
@@ -175,9 +179,11 @@ pub(crate) fn show(
                 .interact_pointer_pos()
                 .or_else(|| response.hover_pos())
             {
-                let frame = frame_at(pointer.x, geometry);
+                let frame = frame_at(pointer.x, &geometry);
                 if response.drag_started() {
-                    if let Some((track_id, clip_id)) = clip_at(tracks, pointer, geometry) {
+                    if let Some((track_id, clip_id)) = clip_at(tracks, pointer, &geometry) {
+                        let additive =
+                            ui.input(|input| input.modifiers.shift || input.modifiers.command);
                         action = Some(TimelineAction::BeginClipDrag(ClipDrag {
                             track_id,
                             clip_id,
@@ -186,6 +192,7 @@ pub(crate) fn show(
                                 .clip(track_id, clip_id)
                                 .map_or(Frame::ZERO, |clip| clip.range().start()),
                             pointer_origin_frame: frame,
+                            additive,
                         }));
                     }
                 } else if response.drag_stopped() {
@@ -195,7 +202,7 @@ pub(crate) fn show(
                             playhead,
                             drag,
                             pointer.x,
-                            geometry,
+                            &geometry,
                             snap_enabled,
                         );
                         action = Some(TimelineAction::MoveClip {
@@ -209,11 +216,12 @@ pub(crate) fn show(
                         action = Some(TimelineAction::Scrub(frame));
                     }
                 } else if response.clicked() {
-                    if let Some(marker) = marker_at(pointer, project.timeline().markers(), geometry)
+                    if let Some(marker) =
+                        marker_at(pointer, project.timeline().markers(), &geometry)
                     {
                         action = Some(TimelineAction::Scrub(marker.frame()));
                     } else if let Some((track_id, transition_id)) =
-                        transition_at(tracks, pointer, geometry)
+                        transition_at(tracks, pointer, &geometry)
                     {
                         action = Some(TimelineAction::SelectTransition {
                             track_id,
@@ -221,11 +229,14 @@ pub(crate) fn show(
                             frame,
                         });
                     } else {
-                        action = clip_at(tracks, pointer, geometry)
+                        let additive =
+                            ui.input(|input| input.modifiers.shift || input.modifiers.command);
+                        action = clip_at(tracks, pointer, &geometry)
                             .map(|(track_id, clip_id)| TimelineAction::Select {
                                 track_id,
                                 clip_id,
                                 frame,
+                                additive,
                             })
                             .or(Some(TimelineAction::Scrub(frame)));
                     }
@@ -235,7 +246,7 @@ pub(crate) fn show(
     action
 }
 
-fn paint_work_range(painter: &egui::Painter, geometry: TimelineGeometry, range: TimeRange) {
+fn paint_work_range(painter: &egui::Painter, geometry: &TimelineGeometry, range: TimeRange) {
     let left = frame_x(range.start(), geometry).max(geometry.timeline_left);
     let right = frame_x(range.end(), geometry).min(geometry.rect.right());
     if right <= left {
@@ -255,7 +266,7 @@ fn paint_work_range(painter: &egui::Painter, geometry: TimelineGeometry, range: 
     );
 }
 
-fn paint_work_range_edges(painter: &egui::Painter, geometry: TimelineGeometry, range: TimeRange) {
+fn paint_work_range_edges(painter: &egui::Painter, geometry: &TimelineGeometry, range: TimeRange) {
     let top = geometry.rect.top() + RULER_HEIGHT;
     for (frame, label, align) in [
         (range.start(), "IN", Align2::LEFT_BOTTOM),
@@ -279,12 +290,12 @@ fn paint_work_range_edges(painter: &egui::Painter, geometry: TimelineGeometry, r
     }
 }
 
-fn frame_x(frame: Frame, geometry: TimelineGeometry) -> f32 {
+fn frame_x(frame: Frame, geometry: &TimelineGeometry) -> f32 {
     geometry.timeline_left
         + frame.as_seconds(geometry.frame_rate) as f32 * geometry.pixels_per_second
 }
 
-fn paint_markers(painter: &egui::Painter, geometry: TimelineGeometry, markers: &[Marker]) {
+fn paint_markers(painter: &egui::Painter, geometry: &TimelineGeometry, markers: &[Marker]) {
     let rect = geometry.rect;
     for marker in markers {
         let x = marker_x(marker, geometry);
@@ -307,11 +318,11 @@ fn paint_markers(painter: &egui::Painter, geometry: TimelineGeometry, markers: &
     }
 }
 
-fn marker_at(
+fn marker_at<'a>(
     pointer: egui::Pos2,
-    markers: &[Marker],
-    geometry: TimelineGeometry,
-) -> Option<&Marker> {
+    markers: &'a [Marker],
+    geometry: &TimelineGeometry,
+) -> Option<&'a Marker> {
     if pointer.y > geometry.rect.top() + RULER_HEIGHT {
         return None;
     }
@@ -320,61 +331,74 @@ fn marker_at(
         .find(|marker| (marker_x(marker, geometry) - pointer.x).abs() <= 5.0)
 }
 
-fn marker_x(marker: &Marker, geometry: TimelineGeometry) -> f32 {
+fn marker_x(marker: &Marker, geometry: &TimelineGeometry) -> f32 {
     geometry.timeline_left
         + marker.frame().as_seconds(geometry.frame_rate) as f32 * geometry.pixels_per_second
 }
 
 fn paint_ghost(
     painter: &egui::Painter,
-    geometry: TimelineGeometry,
+    geometry: &TimelineGeometry,
     project: &Project,
     drag: ClipDrag,
     new_start: Frame,
 ) {
-    let Some((track, clip)) = project.timeline().find_clip(drag.clip_id) else {
-        return;
+    let delta = i128::from(new_start.get()) - i128::from(drag.origin_start.get());
+    let selections = if geometry.selection.clips.is_empty() {
+        vec![(drag.track_id, drag.clip_id)]
+    } else {
+        geometry.selection.clips.clone()
     };
-    if track.id() != drag.track_id {
-        return;
+    for (track_id, clip_id) in selections {
+        let Some((track, clip)) = project.timeline().find_clip(clip_id) else {
+            continue;
+        };
+        if track.id() != track_id {
+            continue;
+        }
+        let Some(index) = project
+            .timeline()
+            .tracks()
+            .iter()
+            .position(|track| track.id() == track_id)
+        else {
+            continue;
+        };
+        let candidate = i128::from(clip.range().start().get()) + delta;
+        let Ok(candidate) = u64::try_from(candidate) else {
+            continue;
+        };
+        let start = Frame::new(candidate).as_seconds(geometry.frame_rate) as f32
+            * geometry.pixels_per_second;
+        let row_top = geometry.rect.top() + RULER_HEIGHT + index as f32 * TRACK_HEIGHT;
+        let duration = clip.range().duration().as_seconds(geometry.frame_rate) as f32
+            * geometry.pixels_per_second;
+        let clip_rect = Rect::from_min_size(
+            pos2(geometry.timeline_left + start, row_top + 8.0),
+            vec2(duration.max(2.0), TRACK_HEIGHT - 16.0),
+        );
+        painter.rect_filled(
+            clip_rect,
+            CornerRadius::same(4),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+        );
+        painter.rect_stroke(
+            clip_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.5, Color32::WHITE),
+            StrokeKind::Inside,
+        );
+        painter.with_clip_rect(clip_rect.shrink(4.0)).text(
+            pos2(clip_rect.left() + 5.0, clip_rect.top() + 4.0),
+            Align2::LEFT_TOP,
+            clip.name(),
+            FontId::proportional(11.0),
+            Color32::WHITE,
+        );
     }
-    let Some(index) = project
-        .timeline()
-        .tracks()
-        .iter()
-        .position(|track| track.id() == drag.track_id)
-    else {
-        return;
-    };
-    let row_top = geometry.rect.top() + RULER_HEIGHT + index as f32 * TRACK_HEIGHT;
-    let start = new_start.as_seconds(geometry.frame_rate) as f32 * geometry.pixels_per_second;
-    let duration =
-        clip.range().duration().as_seconds(geometry.frame_rate) as f32 * geometry.pixels_per_second;
-    let clip_rect = Rect::from_min_size(
-        pos2(geometry.timeline_left + start, row_top + 8.0),
-        vec2(duration.max(2.0), TRACK_HEIGHT - 16.0),
-    );
-    painter.rect_filled(
-        clip_rect,
-        CornerRadius::same(4),
-        Color32::from_rgba_unmultiplied(255, 255, 255, 38),
-    );
-    painter.rect_stroke(
-        clip_rect,
-        CornerRadius::same(4),
-        Stroke::new(1.5, Color32::WHITE),
-        StrokeKind::Inside,
-    );
-    painter.with_clip_rect(clip_rect.shrink(4.0)).text(
-        pos2(clip_rect.left() + 5.0, clip_rect.top() + 4.0),
-        Align2::LEFT_TOP,
-        clip.name(),
-        FontId::proportional(11.0),
-        Color32::WHITE,
-    );
 }
 
-fn paint_snap_guide(painter: &egui::Painter, geometry: TimelineGeometry, frame: Frame) {
+fn paint_snap_guide(painter: &egui::Painter, geometry: &TimelineGeometry, frame: Frame) {
     let x = geometry.timeline_left
         + frame.as_seconds(geometry.frame_rate) as f32 * geometry.pixels_per_second;
     if x < geometry.timeline_left - 1.0 || x > geometry.rect.right() + 1.0 {
@@ -396,7 +420,7 @@ fn dragged_start(
     playhead: Frame,
     drag: ClipDrag,
     pointer_x: f32,
-    geometry: TimelineGeometry,
+    geometry: &TimelineGeometry,
     snap_enabled: bool,
 ) -> (Frame, Option<Frame>) {
     let Some(clip) = project.timeline().clip(drag.track_id, drag.clip_id) else {
@@ -473,7 +497,7 @@ fn consider_snap(
     }
 }
 
-fn paint_ruler(painter: &egui::Painter, geometry: TimelineGeometry, duration_seconds: f64) {
+fn paint_ruler(painter: &egui::Painter, geometry: &TimelineGeometry, duration_seconds: f64) {
     let rect = geometry.rect;
     let ruler_rect = Rect::from_min_size(rect.min, vec2(rect.width(), RULER_HEIGHT));
     painter.rect_filled(ruler_rect, CornerRadius::ZERO, RULER_BG);
@@ -527,7 +551,7 @@ fn paint_ruler(painter: &egui::Painter, geometry: TimelineGeometry, duration_sec
     }
 }
 
-fn paint_track(painter: &egui::Painter, geometry: TimelineGeometry, index: usize, track: &Track) {
+fn paint_track(painter: &egui::Painter, geometry: &TimelineGeometry, index: usize, track: &Track) {
     let rect = geometry.rect;
     let row_top = rect.top() + RULER_HEIGHT + index as f32 * TRACK_HEIGHT;
     let row_rect =
@@ -587,7 +611,7 @@ fn paint_track(painter: &egui::Painter, geometry: TimelineGeometry, index: usize
             clip_color.gamma_multiply(0.38)
         };
         painter.rect_filled(clip_rect, CornerRadius::same(4), fill);
-        if geometry.selection.clip == Some((track.id(), clip.id())) {
+        if geometry.selection.clips.contains(&(track.id(), clip.id())) {
             painter.rect_stroke(
                 clip_rect,
                 CornerRadius::same(4),
@@ -628,7 +652,7 @@ fn paint_track(painter: &egui::Painter, geometry: TimelineGeometry, index: usize
 
 fn paint_transitions(
     painter: &egui::Painter,
-    geometry: TimelineGeometry,
+    geometry: &TimelineGeometry,
     index: usize,
     track: &Track,
 ) {
@@ -678,7 +702,7 @@ fn paint_transitions(
 fn transition_at(
     tracks: &[Track],
     pointer: egui::Pos2,
-    geometry: TimelineGeometry,
+    geometry: &TimelineGeometry,
 ) -> Option<(TrackId, TransitionId)> {
     for (index, track) in tracks.iter().enumerate() {
         let row_top = geometry.rect.top() + RULER_HEIGHT + index as f32 * TRACK_HEIGHT;
@@ -702,7 +726,7 @@ fn transition_at(
     None
 }
 
-fn paint_playhead(painter: &egui::Painter, geometry: TimelineGeometry, playhead: Frame) {
+fn paint_playhead(painter: &egui::Painter, geometry: &TimelineGeometry, playhead: Frame) {
     let rect = geometry.rect;
     let x = geometry.timeline_left
         + playhead.as_seconds(geometry.frame_rate) as f32 * geometry.pixels_per_second;
@@ -716,7 +740,7 @@ fn paint_playhead(painter: &egui::Painter, geometry: TimelineGeometry, playhead:
     painter.circle_filled(pos2(x, rect.top() + 6.0), 5.0, ACCENT);
 }
 
-fn frame_at(x: f32, geometry: TimelineGeometry) -> Frame {
+fn frame_at(x: f32, geometry: &TimelineGeometry) -> Frame {
     let seconds = ((x - geometry.timeline_left) / geometry.pixels_per_second).max(0.0) as f64;
     Frame::from_seconds(seconds, geometry.frame_rate)
 }
@@ -724,7 +748,7 @@ fn frame_at(x: f32, geometry: TimelineGeometry) -> Frame {
 fn clip_at(
     tracks: &[Track],
     pointer: egui::Pos2,
-    geometry: TimelineGeometry,
+    geometry: &TimelineGeometry,
 ) -> Option<(TrackId, ClipId)> {
     for (index, track) in tracks.iter().enumerate() {
         let row_top = geometry.rect.top() + RULER_HEIGHT + index as f32 * TRACK_HEIGHT;

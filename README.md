@@ -33,18 +33,19 @@ kinds, advanced colour, and a native codec stack remain roadmap work.
 - A Cargo workspace with explicit crate boundaries and a dependency-safe graph.
 - Frame-accurate time, typed identifiers, and validated timeline edits,
   including split, trim, roll, ripple trim, slide, move, duplicate, ripple
-  delete, source slip, single-clip copy/cut/paste, markers, in/out points,
+  delete, source slip, multi-clip copy/cut/paste, markers, in/out points,
   ripple range deletion, clip-edge snapping, and cross-dissolve or
   constant-power audio-crossfade transitions between adjacent clips.
 - Track controls for mute, solo, lock, and composite-order reordering.
 - Project documents with versioned JSON serialization, round-trip tests, and
   media paths that stay portable when media lives under the project directory.
-- A structured command layer with validation, structured results, and undo/redo.
+- A structured command layer with validation, structured results, atomic command
+  groups, and labelled undo/redo history.
 - Source-relative effect keyframes with linear, hold, and ease interpolation, plus
   schema validation and timeline markers.
 - An MCP-ready tool catalog, JSON command bridge, and standalone `beacon-mcp`
-  stdio server with project open/save, undo/redo, command validation, effect
-  discovery, and read-only resources.
+  stdio server with project open/save, undo/redo, command validation, atomic
+  command groups, history inspection, effect discovery, and read-only resources.
 - Real media import through an FFmpeg sidecar: probing, metadata, thumbnails,
   waveform peaks, decoded preview frames, sequential streaming video decode,
   and background worker execution.
@@ -57,6 +58,9 @@ kinds, advanced colour, and a native codec stack remain roadmap work.
   sample rate and channel count.
 - Background H.264/AAC MP4 export through FFmpeg with an export queue,
   per-job state, retry, history, progress, and cancellation.
+- Multi-selection with Shift/Command-click, Select All, batch delete, duplicate,
+  copy, cut, paste, split, and move, plus grouped clip dragging and a visible
+  undo/redo history window.
 - Native open/save/import/export file dialogs.
 - A native desktop shell built with `eframe`/`egui` and `wgpu`:
   media bin with thumbnails, waveforms, and unused-asset removal; composited
@@ -223,14 +227,18 @@ remain fully undoable.
 | `Shift+Delete` / `Shift+Backspace` | Ripple-delete the work range |
 | `R` | Roll the selected clip's edit point with the next adjacent clip |
 | `Shift+R` | Ripple-trim the selected clip's out point to the playhead |
-| `S` | Split the selected clip at the playhead |
-| `Ctrl+C` / `Ctrl+X` | Copy / cut the selected clip |
-| `Ctrl+V` | Paste at the playhead |
-| `Ctrl+D` | Duplicate the selected clip |
-| `Delete` / `Backspace` | Remove the selected clip |
+| `S` | Split the selected clips at the playhead |
+| `Ctrl+A` | Select every clip |
+| `Ctrl+C` / `Ctrl+X` | Copy / cut the selected clips |
+| `Ctrl+V` | Paste the clipboard at the playhead |
+| `Ctrl+D` | Duplicate the selected clips |
+| `Delete` / `Backspace` | Remove the selected clips |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Shift+Z` / `Ctrl+Y` | Redo |
-| `Esc` | Cancel an in-progress clip drag |
+| `Esc` | Cancel an in-progress clip drag, or clear the selection |
+
+Shift-click or Command-click a clip to add it to the selection. The History
+window shows labelled undo and redo entries.
 
 ### MCP server
 
@@ -271,6 +279,9 @@ tool catalog and `beacon-mcp` serves it over the Model Context Protocol:
 - `beacon_list_effects` — discover effect types, parameters, ranges, and defaults.
 - `beacon_execute_command` — apply one validated, undoable command.
 - `beacon_validate_command` — validate a command without changing the project.
+- `beacon_execute_commands` — apply a command group atomically as one undo step.
+- `beacon_validate_commands` — validate a command group without changing the project.
+- `beacon_get_history` — inspect labelled undo and redo entries.
 - `beacon_undo` / `beacon_redo` — navigate the editing history.
 - `beacon_open_project` — load a project file.
 - `beacon_save_project` — save the current project.
@@ -299,6 +310,7 @@ project open and save are session operations. See
 - [ADR 0012: video and audio transitions](docs/adr/0012-transitions.md)
 - [ADR 0013: streaming video decode](docs/adr/0013-streaming-video-decode.md)
 - [ADR 0014: export queue](docs/adr/0014-export-queue.md)
+- [ADR 0015: command groups, multi-selection, and history](docs/adr/0015-command-groups-and-multi-selection.md)
 
 ## Contributing
 

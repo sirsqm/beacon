@@ -64,12 +64,12 @@ performance steps.
 - [x] Effect keyframe animation with linear, hold, and ease interpolation.
 - [x] Cross-dissolve and audio-crossfade transitions with duration editing.
 - [x] Single-clip copy, cut, and paste with effects preserved.
-- [ ] Multi-selection.
+- [x] Multi-selection across clips and tracks with batch edits.
 - [x] Track mute, solo, lock, and composite-order reordering.
 - [x] Timeline markers, marker editing, and clip-edge snapping.
 - [x] In/out points and ripple range deletion.
 - Compound clips or nested sequences.
-- Undo history UI and command grouping.
+- [x] Undo history UI and atomic command grouping.
 
 ## Phase 4 — Export (first path complete)
 
@@ -106,7 +106,8 @@ output that looks successful.
 - [x] Expose read-only resources for project inspection.
 - [x] Expose undo and redo tools.
 - [x] Expose command validation without mutating the project.
-- [ ] Add operation grouping, dry-run previews, and human approval flows.
+- [x] Add operation grouping and dry-run previews.
+- [ ] Add human approval and audit flows for destructive operations.
 - [ ] Add export and render-inspection tools.
 - [x] Add effect discovery; parameter and keyframe edits use the command tools.
 - [ ] Add media organisation, bin search, and asset relinking tools.
@@ -124,8 +125,8 @@ workspace.
 
 - Slide edits are implemented; a slip monitor with previous/current/next frame
   context remains.
-- Multi-selection across clips and tracks, linked audio/video selection, sync
-  locks, and track targeting.
+- Multi-selection is implemented; linked audio/video selection, sync locks, and
+  track targeting remain.
 - More transition kinds (dip to black, wipes, slides). Video cross dissolves and
   constant-power audio crossfades, both with source handles and duration
   editing, are implemented.
@@ -134,7 +135,8 @@ workspace.
 - Paste insert, overwrite mode, lift/extract, close-gap commands, and edit
   points selected in trim mode.
 - Dynamic trimming while playback runs, with one undo step per committed trim.
-- A visible undo history panel and command grouping for multi-step operations.
+- A visible undo history panel and atomic command grouping are implemented;
+  history compaction and coalescing remain.
 - Keyboard shortcut editor with conflict detection and NLE-style presets.
 - Autosave, crash-recovery journal, and atomic multi-version project saves.
 - Markers with names, colours, durations, and CSV export.

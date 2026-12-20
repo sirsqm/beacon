@@ -76,13 +76,19 @@ of editing logic.
 
 ## Editing flow
 
-1. The UI or an AI tool constructs a `beacon_command::Command`.
-2. `Editor::execute` snapshots the project and applies the command.
-3. The command validates IDs, track locks, overlaps, source ranges, and names.
-4. On success, the snapshot is retained for undo and the result is returned as
-   structured data.
-5. On failure, the snapshot is restored, so commands are atomic.
-6. The UI re-renders from the updated project.
+1. The UI or an AI tool constructs one or more `beacon_command::Command` values.
+2. `Editor::execute` applies one command; `Editor::execute_group` applies a
+   group against one snapshot.
+3. Every command validates IDs, track locks, overlaps, source ranges, and names.
+4. On success, one history entry is retained and structured results are returned.
+5. On failure, the snapshot is restored, so single commands and groups are atomic.
+6. The UI re-renders from the updated project and can inspect labelled history.
+
+The desktop timeline keeps an ordered clip selection set plus a primary clip for
+the inspector. Shift/Command-click toggles clips, Select All selects every clip,
+and batch delete, duplicate, copy, cut, paste, split, and move operations commit
+one command group. The History window lists undo and redo entries and can jump
+to an earlier point.
 
 This gives the desktop shell, tests, and automation identical semantics.
 

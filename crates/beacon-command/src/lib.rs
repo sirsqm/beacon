@@ -12,6 +12,6 @@ mod error;
 mod result;
 
 pub use command::{COMMAND_NAMES, Command};
-pub use editor::{Editor, MAX_UNDO_DEPTH};
+pub use editor::{Editor, EditorHistory, HistoryEntry, MAX_UNDO_DEPTH};
 pub use error::CommandError;
-pub use result::{CommandResult, EntityRef};
+pub use result::{CommandBatchResult, CommandResult, EntityRef};

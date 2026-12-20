@@ -3,13 +3,72 @@
 use std::collections::VecDeque;
 
 use beacon_project::Project;
+use serde::{Deserialize, Serialize};
 
 use crate::command::Command;
 use crate::error::CommandError;
-use crate::result::CommandResult;
+use crate::result::{CommandBatchResult, CommandResult};
 
 /// Maximum number of project snapshots retained for undo.
 pub const MAX_UNDO_DEPTH: usize = 128;
+
+/// A label for one undo or redo entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    summary: String,
+    commands: usize,
+}
+
+impl HistoryEntry {
+    fn new(summary: String, commands: usize) -> Self {
+        Self { summary, commands }
+    }
+
+    /// Returns the human-readable command summary.
+    #[must_use]
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    /// Returns the number of commands in this history entry.
+    #[must_use]
+    pub const fn commands(&self) -> usize {
+        self.commands
+    }
+}
+
+/// A snapshot of the editor's undo and redo stacks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorHistory {
+    undo: Vec<HistoryEntry>,
+    redo: Vec<HistoryEntry>,
+}
+
+impl EditorHistory {
+    /// Returns undo entries from oldest to newest.
+    #[must_use]
+    pub fn undo(&self) -> &[HistoryEntry] {
+        &self.undo
+    }
+
+    /// Returns redo entries from oldest to newest.
+    #[must_use]
+    pub fn redo(&self) -> &[HistoryEntry] {
+        &self.redo
+    }
+
+    /// Returns `true` when both stacks are empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.undo.is_empty() && self.redo.is_empty()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct HistorySnapshot {
+    project: Project,
+    entry: HistoryEntry,
+}
 
 /// An editing session around a project document.
 ///
@@ -19,8 +78,8 @@ pub const MAX_UNDO_DEPTH: usize = 128;
 #[derive(Debug)]
 pub struct Editor {
     project: Project,
-    undo: VecDeque<Project>,
-    redo: VecDeque<Project>,
+    undo: VecDeque<HistorySnapshot>,
+    redo: VecDeque<HistorySnapshot>,
     revision: u64,
     dirty: bool,
 }
@@ -50,7 +109,10 @@ impl Editor {
         match command.apply(&mut self.project) {
             Ok(result) => {
                 self.project.timeline_mut().prune_invalid_transitions();
-                self.push_undo(snapshot);
+                self.push_undo(HistorySnapshot {
+                    project: snapshot,
+                    entry: HistoryEntry::new(result.summary.clone(), 1),
+                });
                 self.redo.clear();
                 self.revision = self.revision.saturating_add(1);
                 self.dirty = true;
@@ -66,12 +128,56 @@ impl Editor {
         }
     }
 
+    /// Applies several commands as one atomic undoable edit.
+    ///
+    /// If any command fails, the project returns to its state before the first
+    /// command and no history entry is recorded.
+    pub fn execute_group(
+        &mut self,
+        commands: &[Command],
+    ) -> Result<CommandBatchResult, CommandError> {
+        if commands.is_empty() {
+            return Err(CommandError::Invalid(
+                "command group must not be empty".to_owned(),
+            ));
+        }
+        let snapshot = self.project.clone();
+        let mut results = Vec::with_capacity(commands.len());
+        for (index, command) in commands.iter().enumerate() {
+            match command.apply(&mut self.project) {
+                Ok(result) => {
+                    self.project.timeline_mut().prune_invalid_transitions();
+                    results.push(result);
+                },
+                Err(error) => {
+                    self.project = snapshot;
+                    return Err(CommandError::GroupFailed {
+                        index,
+                        source: Box::new(error),
+                    });
+                },
+            }
+        }
+        let result = CommandBatchResult::from_results(results);
+        self.push_undo(HistorySnapshot {
+            project: snapshot,
+            entry: HistoryEntry::new(result.summary.clone(), commands.len()),
+        });
+        self.redo.clear();
+        self.revision = self.revision.saturating_add(1);
+        self.dirty = true;
+        Ok(result)
+    }
+
     /// Undoes the most recent command.
     pub fn undo(&mut self) -> bool {
-        let Some(previous) = self.undo.pop_back() else {
+        let Some(snapshot) = self.undo.pop_back() else {
             return false;
         };
-        let current = std::mem::replace(&mut self.project, previous);
+        let current = HistorySnapshot {
+            project: std::mem::replace(&mut self.project, snapshot.project),
+            entry: snapshot.entry,
+        };
         self.redo.push_back(current);
         self.revision = self.revision.saturating_add(1);
         self.dirty = true;
@@ -80,14 +186,68 @@ impl Editor {
 
     /// Redoes the most recently undone command.
     pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo.pop_back() else {
+        let Some(snapshot) = self.redo.pop_back() else {
             return false;
         };
-        let current = std::mem::replace(&mut self.project, next);
+        let current = HistorySnapshot {
+            project: std::mem::replace(&mut self.project, snapshot.project),
+            entry: snapshot.entry,
+        };
         self.push_undo(current);
         self.revision = self.revision.saturating_add(1);
         self.dirty = true;
         true
+    }
+
+    /// Undoes until the undo stack has `depth` entries.
+    ///
+    /// Returns the number of undone steps.
+    pub fn undo_to_depth(&mut self, depth: usize) -> usize {
+        let mut steps = 0;
+        while self.undo.len() > depth && self.undo() {
+            steps += 1;
+        }
+        steps
+    }
+
+    /// Redoes until the redo stack has `depth` entries.
+    ///
+    /// Returns the number of redone steps.
+    pub fn redo_to_depth(&mut self, depth: usize) -> usize {
+        let mut steps = 0;
+        while self.redo.len() > depth && self.redo() {
+            steps += 1;
+        }
+        steps
+    }
+
+    /// Returns the undo and redo stacks with command summaries.
+    #[must_use]
+    pub fn history(&self) -> EditorHistory {
+        EditorHistory {
+            undo: self
+                .undo
+                .iter()
+                .map(|snapshot| snapshot.entry.clone())
+                .collect(),
+            redo: self
+                .redo
+                .iter()
+                .map(|snapshot| snapshot.entry.clone())
+                .collect(),
+        }
+    }
+
+    /// Returns the next undo summary.
+    #[must_use]
+    pub fn undo_summary(&self) -> Option<&str> {
+        self.undo.back().map(|snapshot| snapshot.entry.summary())
+    }
+
+    /// Returns the next redo summary.
+    #[must_use]
+    pub fn redo_summary(&self) -> Option<&str> {
+        self.redo.back().map(|snapshot| snapshot.entry.summary())
     }
 
     /// Returns `true` when an undo step is available.
@@ -140,7 +300,7 @@ impl Editor {
         self.dirty = false;
     }
 
-    fn push_undo(&mut self, snapshot: Project) {
+    fn push_undo(&mut self, snapshot: HistorySnapshot) {
         if self.undo.len() == MAX_UNDO_DEPTH {
             self.undo.pop_front();
         }
@@ -205,6 +365,74 @@ mod tests {
 
         assert!(editor.redo());
         assert_eq!(editor.project().timeline().duration(), Frame::new(110));
+    }
+
+    #[test]
+    fn command_groups_apply_atomically_as_one_undo_step() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let commands = vec![
+            add_clip(asset_id, video_track),
+            Command::AddClip {
+                track_id: video_track,
+                asset_id,
+                name: "second".to_owned(),
+                start: Frame::new(110),
+                duration: Frame::new(40),
+                source_start: Frame::ZERO,
+            },
+        ];
+        let result = editor.execute_group(&commands).expect("group");
+        assert_eq!(result.results.len(), 2);
+        assert_eq!(result.created.len(), 2);
+        assert_eq!(editor.undo_depth(), 1);
+        assert_eq!(editor.project().timeline().duration(), Frame::new(150));
+        let history = editor.history();
+        assert_eq!(history.undo().len(), 1);
+        assert_eq!(history.undo()[0].commands(), 2);
+        assert_eq!(editor.undo_summary(), Some("Applied 2 commands"));
+
+        assert!(editor.undo());
+        assert_eq!(editor.project().timeline().duration(), Frame::ZERO);
+        assert_eq!(editor.redo_summary(), Some("Applied 2 commands"));
+        assert!(editor.redo());
+        assert_eq!(editor.project().timeline().duration(), Frame::new(150));
+    }
+
+    #[test]
+    fn command_group_failure_rolls_back_everything() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        let commands = vec![
+            add_clip(asset_id, video_track),
+            add_clip(asset_id, video_track),
+        ];
+        let error = editor.execute_group(&commands).expect_err("overlap");
+        assert!(matches!(error, CommandError::GroupFailed { index: 1, .. }));
+        assert_eq!(editor.project().timeline().duration(), Frame::ZERO);
+        assert!(!editor.can_undo());
+        assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn undo_and_redo_depth_can_jump_multiple_steps() {
+        let (mut editor, asset_id, video_track, _) = editor_with_asset();
+        for (index, start) in [10_u64, 110, 210].into_iter().enumerate() {
+            editor
+                .execute(&Command::AddClip {
+                    track_id: video_track,
+                    asset_id,
+                    name: format!("clip {index}"),
+                    start: Frame::new(start),
+                    duration: Frame::new(40),
+                    source_start: Frame::ZERO,
+                })
+                .expect("clip");
+        }
+        assert_eq!(editor.undo_depth(), 3);
+        assert_eq!(editor.undo_to_depth(1), 2);
+        assert_eq!(editor.undo_depth(), 1);
+        assert_eq!(editor.project().timeline().duration(), Frame::new(50));
+        assert_eq!(editor.redo_to_depth(1), 1);
+        assert_eq!(editor.project().timeline().duration(), Frame::new(150));
     }
 
     #[test]
